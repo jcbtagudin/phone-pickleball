@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phone Pickleball</title>
+  <style>
+    :root {
+      --ink: #0b1d2a;
+      --paper: #f6f3ea;
+      --accent: #ff7a1a;
+      --cpu: #7b5cff;
+      --ok: #2bd47d;
+      --warn: #ffcc33;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d2b22; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--paper); }
+    canvas { display: block; }
+
+    .panel { background: rgba(8, 20, 30, 0.82); border: 1px solid rgba(255,255,255,0.12); border-radius: 18px; backdrop-filter: blur(8px); }
+
+    #score {
+      position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 22px; padding: 10px 26px; font-weight: 700; font-size: 22px; letter-spacing: 0.04em;
+    }
+    #score .side { display: flex; align-items: center; gap: 10px; }
+    #score .num { font-size: 40px; font-variant-numeric: tabular-nums; min-width: 1.2em; text-align: center; }
+    #score .you { color: var(--accent); }
+    #score .cpu { color: #b9a8ff; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #score .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); visibility: hidden; box-shadow: 0 0 10px var(--warn); }
+    #score .dot.on { visibility: visible; }
+    #score .to { font-size: 12px; opacity: 0.6; font-weight: 600; }
+
+    #banner {
+      position: fixed; top: 34%; left: 50%; transform: translate(-50%, -50%);
+      font-size: 64px; font-weight: 900; letter-spacing: 0.02em; text-align: center; pointer-events: none;
+      text-shadow: 0 4px 30px rgba(0,0,0,0.6); opacity: 0; transition: opacity 0.25s;
+    }
+    #banner.show { opacity: 1; }
+    #banner small { display: block; font-size: 22px; font-weight: 600; opacity: 0.85; margin-top: 8px; }
+    #banner .smash { display: inline-block; font-size: 96px; font-style: italic; color: var(--accent); transform: rotate(-4deg); text-shadow: 0 0 34px rgba(255,122,26,0.75), 0 4px 30px rgba(0,0,0,0.6); }
+
+    /* where you wait on the court (steps move you), and a short note above it */
+    #court { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px 10px; font-size: 13px; font-weight: 700; }
+    #court .k { opacity: 0.6; font-weight: 600; margin-right: 6px; }
+    #court span[data-n] { padding: 4px 12px; border-radius: 8px; opacity: 0.5; }
+    #court span[data-n].on { background: var(--accent); color: var(--ink); opacity: 1; }
+    #court .hint { opacity: 0.5; font-weight: 600; font-size: 12px; margin-left: 8px; }
+    #toast { position: fixed; bottom: 62px; left: 50%; transform: translateX(-50%); font-size: 24px; font-weight: 800; white-space: nowrap; text-shadow: 0 2px 14px rgba(0,0,0,0.75); opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+    #toast.show { opacity: 1; }
+
+    #status {
+      position: fixed; left: 18px; top: 18px; padding: 8px 12px; font-size: 12px; line-height: 1.6; min-width: 200px;
+    }
+    #status .row { display: flex; justify-content: space-between; gap: 16px; }
+    #status .k { opacity: 0.6; }
+    .pill { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #777; }
+    .pill.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+    #help { position: fixed; right: 18px; top: 18px; padding: 8px 12px; font-size: 11px; opacity: 0.75; line-height: 1.8; }
+
+    /* hit guide: target ring + closing ring + countdown, placed over the contact spot by game.js */
+    #guide { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; --size: 64px; --g: #35e0ff; }
+    #guide .ring, #guide .approach {
+      position: absolute; left: 0; top: 0; width: var(--size); height: var(--size);
+      margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); border-radius: 50%; box-sizing: border-box;
+    }
+    #guide .ring { border: 4px solid var(--g); box-shadow: 0 0 14px var(--g), inset 0 0 10px rgba(255,255,255,0.15); }
+    #guide .ring i { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--g); }
+    #guide .approach { border: 3px solid rgba(255,255,255,0.9); box-shadow: 0 0 8px rgba(0,0,0,0.35); }
+    #guide .cue {
+      position: absolute; left: 0; top: calc(var(--size) / -2 - 6px); transform: translate(-50%, -100%); white-space: nowrap;
+      font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--g);
+      text-shadow: 0 2px 12px rgba(0,0,0,0.8), 0 0 2px #000;
+    }
+    #guide.smash { --g: var(--accent); }
+    #guide.ready { --g: var(--ok); }
+    #guide.now { --g: #ffffff; }
+    #guide.now .cue { font-size: 40px; letter-spacing: 0.04em; }
+    #guide.serve .cue { font-size: 20px; }
+    #guide.out { --g: #ff7b7b; }
+    #guide.out .cue { font-size: 20px; top: 0; }
+    #guide.out .ring, #guide.out .approach, #guide.noapproach .approach { display: none; }
+    kbd { background: rgba(255,255,255,0.14); border-radius: 4px; padding: 1px 6px; font-family: inherit; }
+
+    #lobby {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      padding-bottom: 236px; /* room for the online panel docked underneath */
+      background: radial-gradient(ellipse at center, rgba(8,20,30,0.55), rgba(8,20,30,0.9));
+    }
+    #lobby .card { display: grid; grid-template-columns: auto 300px; gap: 40px; padding: 40px 44px; align-items: center; max-width: 900px; }
+    #lobby h1 { margin: 0 0 6px; font-size: 52px; line-height: 1; letter-spacing: -0.02em; }
+    #lobby h1 span { color: var(--accent); }
+    #lobby .lead { margin: 0 0 26px; font-size: 18px; opacity: 0.8; }
+    #lobby ol { margin: 0 0 24px; padding-left: 22px; line-height: 1.9; font-size: 16px; }
+    #lobby .code { font-size: 15px; opacity: 0.8; }
+    #lobby .code b { font-size: 28px; letter-spacing: 0.2em; color: var(--accent); display: block; }
+    #lobby .url { font-family: ui-monospace, Consolas, monospace; font-size: 13px; word-break: break-all; opacity: 0.75; margin-top: 10px; }
+    #qr { background: #fff; border-radius: 16px; padding: 14px; width: 300px; height: 300px; display: flex; align-items: center; justify-content: center; color: var(--ink); }
+    #qr svg { width: 100%; height: 100%; }
+    #lobby .alt { margin-top: 18px; font-size: 14px; opacity: 0.7; }
+    #lobby .note { margin-top: 10px; font-size: 13px; opacity: 0.6; line-height: 1.5; }
+
+    #setup {
+      position: fixed; top: 110px; left: 50%; transform: translateX(-50%); padding: 18px 28px; text-align: center; max-width: 640px;
+    }
+    #setup h2 { margin: 0 0 6px; font-size: 26px; }
+    #setup p { margin: 0; opacity: 0.85; font-size: 16px; line-height: 1.5; }
+    #setup .bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.15); margin-top: 14px; overflow: hidden; }
+    #setup .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+
+    /* online match: under the lobby card while the lobby shows (.docked), at the side during a match (O) */
+    #online { position: fixed; right: 18px; top: 140px; width: 360px; padding: 14px 16px 16px; font-size: 14px; }
+    #online.docked { top: auto; right: auto; left: 50%; bottom: 3vh; transform: translateX(-50%); width: min(900px, 94vw); padding: 16px 24px 18px; }
+    #online .olHead { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; }
+    #online .olHead b { font-size: 17px; color: var(--accent); white-space: nowrap; }
+    #online .olSub { font-size: 13px; opacity: 0.7; flex: 1; }
+    #online .olClose { background: transparent; color: var(--paper); font-size: 20px; line-height: 1; padding: 0 4px; opacity: 0.7; }
+    #online.docked .olClose { display: none; }
+    #online .olBody { display: grid; grid-template-columns: 1fr; gap: 12px; }
+    #online.docked .olBody { grid-template-columns: 1.35fr 1fr; gap: 28px; }
+    #online input { font: inherit; background: rgba(255,255,255,0.1); color: var(--paper); border: 1px solid rgba(255,255,255,0.22); border-radius: 8px; padding: 7px 10px; outline: none; }
+    #online input:focus { border-color: var(--accent); }
+    #online button { font: inherit; font-weight: 700; border: 0; border-radius: 8px; padding: 8px 14px; background: var(--accent); color: var(--ink); cursor: pointer; }
+    #online button.ghost { background: rgba(255,255,255,0.13); color: var(--paper); }
+    #online button:hover { filter: brightness(1.1); }
+    #online .olRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    #online .olName { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+    #online .olName input { width: 190px; }
+    #online .olOr { opacity: 0.6; font-size: 13px; }
+    #netCode { width: 96px; text-transform: uppercase; letter-spacing: 0.15em; }
+    #netHostId { color: var(--accent); letter-spacing: 0.15em; font-size: 18px; }
+    #netPeer { color: #b9a8ff; }
+    #netPing { opacity: 0.6; font-size: 13px; }
+    #online .olMsg { margin-top: 10px; min-height: 18px; font-size: 13px; opacity: 0.85; line-height: 1.4; }
+    #online .olMsg.err { color: var(--warn); opacity: 1; }
+    #online .olShare { margin-top: 6px; font-size: 12px; opacity: 0.65; line-height: 1.5; }
+    #online .olShare span { font-family: ui-monospace, Consolas, monospace; user-select: all; }
+    #online .olList .k { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.6; margin: 10px 0 4px; }
+    #netList { list-style: none; margin: 0; padding: 0; max-height: 128px; overflow-y: auto; }
+    #netList li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid rgba(255,255,255,0.08); }
+    #netList li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #netList li.none { opacity: 0.6; font-size: 13px; border: 0; }
+    #netList button { padding: 5px 14px; }
+
+    .hidden { display: none !important; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="score" class="panel hidden">
+    <div class="side"><span class="dot" id="youServe"></span><span class="you">YOU</span><span class="num" id="youScore">0</span></div>
+    <span class="to">to 11</span>
+    <div class="side"><span class="num" id="cpuScore">0</span><span class="cpu" id="oppName">CPU</span><span class="dot" id="cpuServe"></span></div>
+  </div>
+
+  <div id="banner"></div>
+  <div id="toast"></div>
+  <div id="court" class="panel hidden">
+    <span class="k">Court</span><span data-n="0" class="on">Baseline</span><span data-n="1">Mid</span><span data-n="2">Net</span>
+    <span class="hint">swipe up on the phone to move up · W / S</span>
+  </div>
+  <div id="guide" class="hidden">
+    <div class="approach"></div>
+    <div class="ring"><i></i></div>
+    <div class="cue"></div>
+  </div>
+
+  <div id="setup" class="panel hidden">
+    <h2 id="setupTitle">Phone connected</h2>
+    <p id="setupText">Follow the steps on your phone.</p>
+    <div class="bar hidden" id="setupBarWrap"><i id="setupBar"></i></div>
+  </div>
+
+  <div id="status" class="panel">
+    <div class="row"><span class="k">Controller</span><span id="stCtrl"><span class="pill"></span>Waiting for phone</span></div>
+    <div class="row"><span class="k">Arm</span><span id="stArm">69 cm</span></div>
+    <div class="row"><span class="k">CPU</span><span id="stAssist">Normal</span></div>
+    <div class="row"><span class="k">Hit zone</span><span id="stZone">Normal</span></div>
+    <div class="row"><span class="k">Hit guide</span><span id="stGuide">On</span></div>
+    <div class="row"><span class="k">Swing</span><span id="stSwing">0 km/h</span></div>
+    <div class="row"><span class="k">Court</span><span id="stCourt">Baseline</span></div>
+    <div class="row"><span class="k">Online</span><span id="stNet">Off</span></div>
+  </div>
+
+  <div id="help" class="panel">
+    <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> CPU &nbsp; <kbd>V</kbd> camera<br />
+    <kbd>H</kbd> or <kbd>−</kbd> <kbd>+</kbd> hit zone &nbsp; <kbd>G</kbd> hit guide<br />
+    <kbd>W</kbd> <kbd>S</kbd> step in / back (or swipe on the phone)<br />
+    <kbd>M</kbd> mouse &nbsp; <kbd>R</kbd> restart &nbsp; <kbd>O</kbd> online
+  </div>
+
+  <div id="lobby">
+    <div class="card panel">
+      <div>
+        <h1>Phone <span>Pickleball</span></h1>
+        <p class="lead">Your phone is the paddle. This screen is the court.</p>
+        <ol>
+          <li>Join the same Wi-Fi as this computer.</li>
+          <li>Scan the QR code with your phone camera.</li>
+          <li>If you see a security warning, tap <b>Advanced → Proceed</b> (it's this computer's own certificate).</li>
+          <li>Follow the calibration on your phone.</li>
+        </ol>
+        <div class="code">Game code <b id="roomCode">····</b></div>
+        <div class="url" id="phoneUrl">Connecting to server…</div>
+        <div class="alt">No phone handy? Press <kbd>M</kbd> to try it with the mouse.</div>
+      </div>
+      <div id="qr">Loading…</div>
+    </div>
+  </div>
+
+  <div id="online" class="panel docked">
+    <div class="olHead">
+      <b>Play online</b>
+      <span class="olSub">1 v 1 against another desktop. Each player has their own phone paddle, or the mouse.</span>
+      <button class="olClose" id="netClose" title="Close (O)" aria-label="Close">×</button>
+    </div>
+    <div class="olBody">
+      <div>
+        <label class="olName">Your name <input id="netName" maxlength="20" autocomplete="off" spellcheck="false" /></label>
+        <div class="olRow" id="netIdle">
+          <button id="netHost">Host a match</button>
+          <span class="olOr">or join with a code</span>
+          <input id="netCode" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Match code" />
+          <button class="ghost" id="netJoin">Join</button>
+        </div>
+        <div class="olRow hidden" id="netHosting">
+          <span>Your match code <b id="netHostId"></b></span>
+          <button class="ghost" id="netCancel">Stop hosting</button>
+        </div>
+        <div class="olRow hidden" id="netPaired">
+          <span>Playing <b id="netPeer"></b> <span id="netPing"></span></span>
+          <button class="ghost" id="netLeave">Leave match</button>
+        </div>
+        <div class="olMsg" id="netMsg"></div>
+        <div class="olShare">Other desktops open the game at <span id="netShare">…</span></div>
+      </div>
+      <div class="olList" id="netListWrap">
+        <div class="k">Open matches</div>
+        <ul id="netList"></ul>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/game.js"></script>
+</body>
+</html>

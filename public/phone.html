@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1d2a" />
+  <title>Paddle · Phone Pickleball</title>
+  <style>
+    :root { --ink: #0b1d2a; --paper: #f6f3ea; --accent: #ff7a1a; --ok: #2bd47d; --muted: rgba(246,243,234,0.65); }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; height: 100%; background: var(--ink); color: var(--paper); font-family: "Segoe UI", system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; touch-action: manipulation; overscroll-behavior: none; }
+    body { display: flex; flex-direction: column; padding: max(20px, env(safe-area-inset-top)) 22px max(22px, env(safe-area-inset-bottom)); }
+    header { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted); }
+    header b { color: var(--accent); letter-spacing: 0.15em; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #777; margin-right: 6px; }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .step { flex: 1; display: none; flex-direction: column; justify-content: center; gap: 18px; }
+    .step.on { display: flex; }
+    /* play: only the swipe controls. Nothing scrolls, so a thumb swipe anywhere moves you up or back the court */
+    #s-play { overflow: hidden; touch-action: none; }
+    #pad { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: space-evenly; gap: 12px; }
+    .arrow { display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--muted); font-size: 15px; font-weight: 600; transition: color 0.45s, transform 0.45s; }
+    .arrow svg { width: 76px; height: 44px; }
+    .arrow path { fill: none; stroke: currentColor; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+    .arrow.hit { color: var(--accent); transform: scale(1.15); transition: none; }
+    #courtSeg { display: flex; flex-direction: column; gap: 10px; width: min(100%, 280px); }
+    #courtSeg button { background: rgba(255,255,255,0.08); color: var(--paper); font-size: 18px; padding: 14px; border-radius: 14px; }
+    #courtSeg button.sel { background: var(--accent); color: var(--ink); }
+    /* the small settings button, top right, only while you play (the game code moves into Settings) */
+    .hdrRight { display: flex; align-items: center; }
+    .iconBtn { width: 40px; height: 40px; padding: 0; flex: none; border-radius: 12px; background: rgba(255,255,255,0.1); color: var(--paper); display: inline-flex; align-items: center; justify-content: center; }
+    #settingsBtn { display: none; margin-left: 10px; }
+    body.playing #settingsBtn { display: inline-flex; }
+    body.playing #codeWrap { display: none; }
+    #sheet { position: fixed; inset: 0; z-index: 5; display: none; flex-direction: column; gap: 14px; background: var(--ink); overflow-y: auto; touch-action: pan-y; padding: max(20px, env(safe-area-inset-top)) 22px max(22px, env(safe-area-inset-bottom)); }
+    #sheet.on { display: flex; }
+    #sheet > * { flex-shrink: 0; }
+    .sheetTop { display: flex; justify-content: space-between; align-items: center; }
+    #stepInfo { font-size: 12px; min-height: 16px; margin-top: 4px; color: var(--accent); }
+    h1 { margin: 0; font-size: 30px; line-height: 1.1; }
+    h1 span { color: var(--accent); }
+    p { margin: 0; color: var(--muted); font-size: 16px; line-height: 1.5; }
+    .num { font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+    button { font: inherit; font-weight: 700; font-size: 19px; border: 0; border-radius: 16px; padding: 18px; background: var(--accent); color: var(--ink); width: 100%; }
+    button.ghost { background: rgba(255,255,255,0.1); color: var(--paper); font-size: 16px; padding: 14px; }
+    button:active { transform: scale(0.98); }
+    .row { display: flex; gap: 10px; }
+    .seg { display: flex; background: rgba(255,255,255,0.08); border-radius: 14px; padding: 4px; }
+    .seg button { background: transparent; color: var(--paper); font-size: 16px; padding: 12px; border-radius: 10px; }
+    .seg button.sel { background: var(--paper); color: var(--ink); }
+    #zoneSeg button { font-size: 14px; padding: 10px 4px; }
+    input[type=range] { width: 100%; accent-color: var(--accent); height: 34px; }
+    .big { font-size: 44px; font-weight: 800; text-align: center; }
+    .big small { font-size: 16px; font-weight: 600; color: var(--muted); display: block; }
+    .card { background: rgba(255,255,255,0.06); border-radius: 18px; padding: 18px; }
+    .err { background: #5a1d1d; color: #ffd9d9; border-radius: 14px; padding: 14px; font-size: 14px; line-height: 1.5; display: none; }
+    .err.on { display: block; }
+    .ring { width: 170px; height: 170px; margin: 0 auto; position: relative; }
+    .ring svg { transform: rotate(-90deg); }
+    .ring .pct { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 36px; font-weight: 800; }
+    .phoneIcon { width: 62px; height: 110px; border: 4px solid var(--paper); border-radius: 12px; margin: 6px auto; position: relative; }
+    .phoneIcon::after { content: '▲ screen'; position: absolute; top: -26px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--accent); white-space: nowrap; }
+    #score { display: flex; justify-content: center; gap: 26px; font-size: 44px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    #score .you { color: var(--accent); }
+    #score label { display: block; font-size: 12px; letter-spacing: 0.15em; color: var(--muted); text-align: center; font-weight: 700; }
+    #msg { text-align: center; min-height: 24px; font-weight: 600; }
+    #recenter { padding: 16px 18px; font-size: 20px; }
+    #recenter small { display: block; font-size: 14px; font-weight: 600; }
+    .meter { height: 12px; background: rgba(255,255,255,0.1); border-radius: 6px; overflow: hidden; }
+    .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), var(--accent)); }
+    #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0; pointer-events: none; transition: opacity 0.18s; }
+    /* small phones: the swipe controls still fit */
+    @media (max-height: 560px) {
+      .arrow svg { width: 60px; height: 34px; }
+      #courtSeg { gap: 8px; }
+      #courtSeg button { padding: 10px; font-size: 17px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span><span class="dot" id="netDot"></span><span id="netText">Not connected</span></span>
+    <span class="hdrRight">
+      <span id="codeWrap">Game <b id="codeLabel">----</b></span>
+      <button class="iconBtn" id="settingsBtn" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <mask id="gearHole"><rect width="24" height="24" fill="#fff" /><circle cx="12" cy="12" r="3.2" fill="#000" /></mask>
+          <g fill="currentColor" mask="url(#gearHole)">
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" />
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" transform="rotate(45 12 12)" />
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" transform="rotate(90 12 12)" />
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" transform="rotate(135 12 12)" />
+            <circle cx="12" cy="12" r="7.2" />
+          </g>
+        </svg>
+      </button>
+    </span>
+  </header>
+
+  <!-- 0: start -->
+  <section class="step on" id="s-start">
+    <h1>Phone <span>Pickleball</span></h1>
+    <p>Your phone becomes the paddle. Hold it like a paddle handle and swing at the ball on the big screen.</p>
+    <div class="card" id="codeCard" style="display:none">
+      <p style="margin-bottom:8px">Enter the game code shown on the monitor</p>
+      <input id="codeInput" maxlength="4" autocapitalize="characters" style="width:100%;font-size:28px;letter-spacing:0.3em;text-align:center;padding:12px;border-radius:12px;border:0;text-transform:uppercase" />
+    </div>
+    <p style="font-size:14px">Tip: turn on rotation lock and hold the phone firmly. A wrist strap helps.</p>
+    <div class="err" id="startErr"></div>
+    <button id="startBtn">Connect paddle</button>
+  </section>
+
+  <!-- 1: body -->
+  <section class="step" id="s-body">
+    <div class="num">Step 1 of 3 · Your arm</div>
+    <h1>How tall are you?</h1>
+    <p>We use your height to work out your arm length, so the paddle on screen reaches as far as you do.</p>
+    <div class="big"><span id="hVal">170 cm</span><small id="armVal">Arm ≈ 68 cm</small></div>
+    <input type="range" id="height" min="120" max="210" value="170" />
+    <div class="seg" id="handSeg">
+      <button data-hand="L">Left-handed</button>
+      <button data-hand="R" class="sel">Right-handed</button>
+    </div>
+    <button id="bodyNext">Next</button>
+  </section>
+
+  <!-- 2: center -->
+  <section class="step" id="s-center">
+    <div class="num">Step 2 of 3 · Aim</div>
+    <h1>Point at the screen</h1>
+    <p>Stand where you'll play. Hold the phone like a paddle handle (handshake grip), arm straight, with the <b>top of the phone pointing at the monitor</b>.</p>
+    <div class="phoneIcon"></div>
+    <button id="centerBtn">Center</button>
+  </section>
+
+  <!-- 3: sweep -->
+  <section class="step" id="s-sweep">
+    <div class="num">Step 3 of 3 · 360° reach</div>
+    <h1>Swing big circles</h1>
+    <p>Keep your arm straight and swing steady circles, about one per second: high, low, out to the side and across your body. This measures your arm. Watch your reach fill in on the monitor.</p>
+    <p style="font-size:13px">Grip the phone tightly and give yourself room.</p>
+    <div class="ring">
+      <svg width="170" height="170" viewBox="0 0 170 170">
+        <circle cx="85" cy="85" r="74" stroke="rgba(255,255,255,0.12)" stroke-width="14" fill="none" />
+        <circle id="ringArc" cx="85" cy="85" r="74" stroke="#ff7a1a" stroke-width="14" fill="none" stroke-linecap="round" stroke-dasharray="465" stroke-dashoffset="465" />
+      </svg>
+      <div class="pct" id="ringPct">0%</div>
+    </div>
+    <p id="armMeasure" style="text-align:center;font-size:14px">Arm: waiting for motion…</p>
+    <button id="sweepBtn">Start sweep</button>
+    <button class="ghost" id="sweepDone" style="display:none">I'm done</button>
+  </section>
+
+  <!-- 4: ready -->
+  <section class="step" id="s-ready">
+    <div class="num">All set</div>
+    <h1>Calibrated</h1>
+    <p id="calibSummary">Your paddle is synced.</p>
+    <button id="playBtn">Play</button>
+    <button class="ghost" id="redoBtn">Redo calibration</button>
+  </section>
+
+  <!-- 5: play: only the swipe controls. A swipe anywhere on this screen moves you; the ladder shows where you are -->
+  <section class="step" id="s-play">
+    <div id="pad">
+      <div class="arrow" id="arrowUp">
+        <svg viewBox="0 0 48 28" aria-hidden="true"><path d="M5 23 L24 6 L43 23" /></svg>
+        <span>Swipe up · step in</span>
+      </div>
+      <div id="courtSeg">
+        <button data-n="2">Net</button>
+        <button data-n="1">Mid</button>
+        <button data-n="0" class="sel">Baseline</button>
+      </div>
+      <div class="arrow" id="arrowDown">
+        <span>Swipe down · step back</span>
+        <svg viewBox="0 0 48 28" aria-hidden="true"><path d="M5 5 L24 22 L43 5" /></svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- settings, over the play screen: everything that isn't moving up and back -->
+  <section id="sheet" aria-label="Settings">
+    <div class="sheetTop">
+      <h1 style="font-size:24px">Settings</h1>
+      <button class="iconBtn" id="sheetClose" aria-label="Close settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6 L18 18 M18 6 L6 18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" /></svg>
+      </button>
+    </div>
+    <div class="card">
+      <div id="score">
+        <div><label>YOU</label><span class="you" id="you">0</span></div>
+        <div><label id="oppLabel">CPU</label><span id="cpu">0</span></div>
+      </div>
+      <div id="msg"></div>
+    </div>
+    <button id="recenter">Recenter<small>point the phone at the screen, then tap</small></button>
+    <div>
+      <p style="font-size:12px;margin-bottom:4px">Swing (shows the motion sensors work)</p>
+      <div class="meter"><i id="meter"></i></div>
+    </div>
+    <div>
+      <button class="ghost" id="stepTrackBtn">Step tracking: On</button>
+      <p style="font-size:12px;margin-top:6px">With step tracking on, a real step toward the screen (paddle held still) also moves you up the court.</p>
+      <p id="stepInfo"></p>
+    </div>
+    <div>
+      <p style="font-size:13px;margin-bottom:6px">Hit zone: how close your swing must pass the ball</p>
+      <div class="seg" id="zoneSeg">
+        <button data-zone="large">Large</button>
+        <button data-zone="normal" class="sel">Normal</button>
+        <button data-zone="small">Small</button>
+        <button data-zone="tiny">Tiny</button>
+      </div>
+    </div>
+    <button class="ghost" id="guideBtn">Hit guide: On</button>
+    <div class="row">
+      <button class="ghost" id="restartBtn">New match</button>
+      <button class="ghost" id="recalBtn">Recalibrate</button>
+    </div>
+    <div>
+      <p class="num" style="margin-bottom:6px">How to play</p>
+      <p style="font-size:13px">Tilt the paddle up (even straight up) to hold it in front of you. Tip it back past straight up to reach above your head. Point it out or down to reach. Swing to hit: a still paddle lets the ball through.</p>
+      <p style="font-size:13px;margin-top:8px">Court: swipe your thumb up the play screen to move up (twice: the net), down to move back. Up at the net you volley, and a high ball is a smash: paddle up, then swing down hard.</p>
+    </div>
+    <p style="font-size:12px;text-align:center">Game <b id="sheetCode">----</b> · <span id="lat">measuring latency…</span></p>
+    <button id="sheetDone">Done</button>
+  </section>
+
+  <div id="flash"></div>
+  <script src="/phone.js"></script>
+</body>
+</html>

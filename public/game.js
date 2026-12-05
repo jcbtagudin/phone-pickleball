@@ -1,0 +1,2522 @@
+// Phone Pickleball — the monitor side.
+// First-person court view, ball physics, rules and the opponent: the CPU, or a player on another
+// desktop (online match). The phone only reports which way the paddle points, so an arm model turns
+// that into shoulder -> elbow -> hand -> paddle.
+import * as THREE from 'three';
+
+// ---------------------------------------------------------------- constants
+const D2R = Math.PI / 180;
+const HALF_W = 3.05; // court is 20 ft x 44 ft
+const HALF_L = 6.705;
+const KITCHEN = 2.13; // 7 ft non-volley zone
+const NET_POST_X = 3.35;
+const FENCE_X = HALF_W + 4.5;
+const FENCE_Z = HALF_L + 6.5;
+const FENCE_H = 3;
+const G = 9.81;
+const BALL_R = 0.037;
+const BOUNCE_Y = 0.62; // vertical restitution
+const BOUNCE_XZ = 0.8; // horizontal speed kept on bounce
+const DT = 1 / 120; // physics step
+const WIN_SCORE = 11;
+const PLAYER_SPEED = 6.5; // m/s, auto-movement is generous
+const PLAYER_ACCEL = 24; // m/s^2, keeps first-person movement smooth
+const PLAYER_PADDLE_SCALE = 1.1;
+const CPU_PADDLE_SCALE = 1.3; // drawn larger so it reads at the far end
+const NEUTRAL_YAW = 30 * D2R; // paddle yaw at the auto-positioned contact spot: out in front, where you can see it
+const PLAN_EXTEND = 0.85; // how much a typical swing straightens the arm, used to plan where to stand
+// Low balls: pointing the paddle down bends your knees, lowering your whole body by up to this much
+// (scaled by your height), so the paddle gets down to a ball near the ground.
+const CROUCH_DROP = 0.4;
+const POV_FOV = 66;
+const CHASE_FOV = 48;
+const UP = new THREE.Vector3(0, 1, 0);
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+// CPU level (keys 1 2 3): how fast and accurate the opponent is.
+//   aiPop   - chance it pops a ball up high and short (a smash for you, if you step in)
+//   aiLob   - chance it lobs you when you've come up the court
+//   aiSmash - chance it gets its paddle on your smash at all (it can only pop it back up)
+const ASSIST = {
+  1: { name: 'Easy', aiSpeed: 3.4, aiErr: 0.9, aiMiss: 0.12, aiPop: 0.14, aiLob: 0.05, aiSmash: 0.15 },
+  2: { name: 'Normal', aiSpeed: 4.3, aiErr: 0.6, aiMiss: 0.06, aiPop: 0.09, aiLob: 0.1, aiSmash: 0.3 },
+  3: { name: 'Pro', aiSpeed: 5.4, aiErr: 0.35, aiMiss: 0.02, aiPop: 0.05, aiLob: 0.16, aiSmash: 0.45 },
+};
+let assist = ASSIST[2];
+
+// Where you wait between shots. A swipe up on the phone (or W, or a real step toward the screen) moves you up
+// one, a step back moves you back. Each point starts at the baseline. Up the court you take the ball
+// out of the air (a volley), and a ball above your head is a smash.
+const STANCES = [
+  { name: 'Baseline', z: 5.6 },
+  { name: 'Mid-court', z: 4.1 },
+  { name: 'Net', z: KITCHEN + 0.45 }, // just behind the kitchen line, where volleys are allowed
+];
+const VOLLEY_MIN = 0.45; // m: a ball lower than this (below the knees) is left to bounce
+// A smash: a hard swing (SMASH_POWER, 0..1) at a ball above your head, or at shoulder height up at the net.
+// It goes down into their court fast and kicks up off the ground.
+const SMASH_Y = 1.6; // contact height for a smash (scaled by your height): above the shoulder, arm up
+const SMASH_Y_NET = 1.42; // near the net, where you can hit down on lower balls
+const SMASH_POWER = 0.35;
+
+// Hit zone: how close your swing has to pass the ball (metres from the paddle face). Every hit needs a
+// swing: the ball goes straight through a paddle that is held still. The player picks the size on the
+// phone, or H / - / + on the monitor; it is kept between visits.
+//   r     - a swing passing this close to the ball hits it. Normal (the default) is the game's original size.
+//   bodyR - Large only: swinging as the ball reaches the space in front of your chest hits it too (0 = off)
+const HIT_ZONES = [
+  { id: 'large', name: 'Large', r: 0.65, bodyR: 0.5 },
+  { id: 'normal', name: 'Normal', r: 0.42, bodyR: 0 },
+  { id: 'small', name: 'Small', r: 0.3, bodyR: 0 },
+  { id: 'tiny', name: 'Tiny', r: 0.2, bodyR: 0 },
+];
+const ZONE_KEY = 'pb-hitzone';
+let zone = HIT_ZONES.find((z) => z.id === localStorage.getItem(ZONE_KEY)) || HIT_ZONES[1];
+const SWING_MIN = 2.5; // m/s of paddle-head speed that counts as a swing (a gentle push for a dink is enough)
+const SWING_WINDOW = 0.15; // s: a swing that ends just before the ball arrives still counts
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const smooth01 = (x) => {
+  const t = clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
+};
+// how far the knees bend for a paddle pitch: none until it points 30 deg down (so ordinary shots feel
+// as before), all the way at 70 deg down
+const crouchFor = (pitch) => smooth01((-pitch - 30 * D2R) / (40 * D2R));
+const rand = (a, b) => a + Math.random() * (b - a);
+const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 0.75;
+const netHeightAt = (x) => 0.86 + 0.05 * Math.min(1, (x / NET_POST_X) ** 2);
+const opp = (s) => (s === 'P' ? 'A' : 'P');
+let seed = 11; // seeded random so the scenery is the same every load
+function srand(a, b) {
+  seed = (seed * 16807) % 2147483647;
+  return a + ((seed - 1) / 2147483646) * (b - a);
+}
+function dirFromYawPitch(yaw, pitch, out = new THREE.Vector3()) {
+  return out.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+}
+
+// ---------------------------------------------------------------- renderer / scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+{
+  const c = document.createElement('canvas');
+  c.width = 2;
+  c.height = 256;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0, '#3f86c4');
+  grd.addColorStop(0.6, '#9cc9e4');
+  grd.addColorStop(1, '#d3e8ef');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 2, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  scene.background = tex;
+}
+scene.fog = new THREE.Fog(0xc9e2ec, 28, 95);
+
+const camera = new THREE.PerspectiveCamera(POV_FOV, window.innerWidth / window.innerHeight, 0.05, 220);
+camera.position.set(0, 1.6, 6);
+const camLook = new THREE.Vector3(0, 0.5, -1);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x2d4a2a, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 2.4);
+sun.position.set(6, 16, 7);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 50 });
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+
+// ---------------------------------------------------------------- court
+function flat(w, l, color, y, x = 0, z = 0) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), new THREE.MeshStandardMaterial({ color, roughness: 0.9 }));
+  m.rotation.x = -Math.PI / 2;
+  m.position.set(x, y, z);
+  m.receiveShadow = true;
+  scene.add(m);
+  return m;
+}
+flat(200, 200, 0x2f6b4f, 0);
+flat(FENCE_X * 2, FENCE_Z * 2, 0x3c8a66, 0.003);
+flat(HALF_W * 2, HALF_L * 2, 0x2a5d9c, 0.006);
+flat(HALF_W * 2, KITCHEN, 0x4a86c8, 0.009, 0, KITCHEN / 2);
+flat(HALF_W * 2, KITCHEN, 0x4a86c8, 0.009, 0, -KITCHEN / 2);
+const LINE = 0.05;
+const LY = 0.012;
+const lineColor = 0xf4f4f0;
+flat(HALF_W * 2 + LINE, LINE, lineColor, LY, 0, HALF_L);
+flat(HALF_W * 2 + LINE, LINE, lineColor, LY, 0, -HALF_L);
+flat(LINE, HALF_L * 2, lineColor, LY, HALF_W, 0);
+flat(LINE, HALF_L * 2, lineColor, LY, -HALF_W, 0);
+flat(HALF_W * 2, LINE, lineColor, LY, 0, KITCHEN);
+flat(HALF_W * 2, LINE, lineColor, LY, 0, -KITCHEN);
+flat(LINE, HALF_L - KITCHEN, lineColor, LY, 0, (HALF_L + KITCHEN) / 2);
+flat(LINE, HALF_L - KITCHEN, lineColor, LY, 0, -(HALF_L + KITCHEN) / 2);
+
+// net
+{
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d');
+  g.strokeStyle = 'rgba(20,20,20,0.9)';
+  g.lineWidth = 3;
+  g.strokeRect(0, 0, 32, 32);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set((NET_POST_X * 2) / 0.05, 0.86 / 0.05);
+  const net = new THREE.Mesh(
+    new THREE.PlaneGeometry(NET_POST_X * 2, 0.86),
+    new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.2, side: THREE.DoubleSide })
+  );
+  net.position.set(0, 0.43, 0);
+  scene.add(net);
+  const tape = new THREE.Mesh(new THREE.BoxGeometry(NET_POST_X * 2, 0.05, 0.02), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+  tape.position.set(0, 0.87, 0);
+  tape.castShadow = true;
+  scene.add(tape);
+  for (const x of [-NET_POST_X, NET_POST_X]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.95, 12), new THREE.MeshStandardMaterial({ color: 0x1b1f24 }));
+    post.position.set(x, 0.475, 0);
+    post.castShadow = true;
+    scene.add(post);
+  }
+}
+
+// see-through chain-link fence, set well back from the court
+function chainLinkMaterial(len, h) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d');
+  g.strokeStyle = 'rgba(214,222,228,1)';
+  g.lineWidth = 2.5;
+  g.beginPath();
+  g.moveTo(0, 16);
+  g.lineTo(16, 0);
+  g.lineTo(32, 16);
+  g.lineTo(16, 32);
+  g.closePath();
+  g.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(len / 0.12, h / 0.12);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    roughness: 0.6,
+    metalness: 0.3,
+  });
+}
+{
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x39414a, metalness: 0.4, roughness: 0.5 });
+  const sides = [
+    { len: FENCE_X * 2, x: 0, z: -FENCE_Z, rotY: 0 },
+    { len: FENCE_X * 2, x: 0, z: FENCE_Z, rotY: 0 },
+    { len: FENCE_Z * 2, x: -FENCE_X, z: 0, rotY: Math.PI / 2 },
+    { len: FENCE_Z * 2, x: FENCE_X, z: 0, rotY: Math.PI / 2 },
+  ];
+  for (const s of sides) {
+    const grp = new THREE.Group();
+    grp.position.set(s.x, 0, s.z);
+    grp.rotation.y = s.rotY;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(s.len, FENCE_H), chainLinkMaterial(s.len, FENCE_H));
+    mesh.position.y = FENCE_H / 2;
+    grp.add(mesh);
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, s.len, 8), postMat);
+    rail.rotation.z = Math.PI / 2;
+    rail.position.y = FENCE_H;
+    grp.add(rail);
+    const n = Math.max(1, Math.round(s.len / 3));
+    for (let i = 0; i <= n; i++) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, FENCE_H, 8), postMat);
+      post.position.set(-s.len / 2 + (i * s.len) / n, FENCE_H / 2, 0);
+      grp.add(post);
+    }
+    scene.add(grp);
+  }
+}
+
+// a ring of trees beyond the fence
+{
+  const n = 80;
+  const trunks = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.14, 0.2, 1, 6),
+    new THREE.MeshStandardMaterial({ color: 0x5b4130, roughness: 1 }),
+    n
+  );
+  const crowns = new THREE.InstancedMesh(
+    new THREE.ConeGeometry(1, 1, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }),
+    n
+  );
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const color = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + srand(-0.03, 0.03);
+    const r = srand(21, 38);
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r * 1.25;
+    const h = srand(4, 8.5);
+    const w = srand(1.1, 2.1);
+    m.compose(new THREE.Vector3(x, h * 0.15, z), q, new THREE.Vector3(1, h * 0.3, 1));
+    trunks.setMatrixAt(i, m);
+    m.compose(new THREE.Vector3(x, h * 0.65, z), q, new THREE.Vector3(w, h * 0.7, w));
+    crowns.setMatrixAt(i, m);
+    crowns.setColorAt(i, color.setHSL(0.33 + srand(-0.04, 0.03), 0.42, srand(0.18, 0.28)));
+  }
+  scene.add(trunks, crowns);
+}
+
+// ---------------------------------------------------------------- avatars
+function makePaddle(color, scale) {
+  const group = new THREE.Group();
+  const w = 0.19;
+  const h = 0.2;
+  const r = 0.06;
+  const shape = new THREE.Shape();
+  shape.moveTo(-w / 2 + r, -h / 2);
+  shape.lineTo(w / 2 - r, -h / 2);
+  shape.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
+  shape.lineTo(w / 2, h / 2 - r);
+  shape.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2);
+  shape.lineTo(-w / 2 + r, h / 2);
+  shape.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r);
+  shape.lineTo(-w / 2, -h / 2 + r);
+  shape.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false });
+  geo.translate(0, 0.24, -0.007);
+  const face = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.45 }));
+  face.castShadow = true;
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.14, 10), new THREE.MeshStandardMaterial({ color: 0x1d232b }));
+  handle.position.y = 0.07;
+  handle.castShadow = true;
+  group.add(face, handle);
+  group.scale.setScalar(scale);
+  scene.add(group);
+  return group;
+}
+
+function makeAvatar(color, paddleScale) {
+  const g = new THREE.Group();
+  const shirt = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xf0c49c, roughness: 0.8 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x22313f, roughness: 0.8 });
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.4, 6, 14), shirt);
+  torso.position.y = 1.15;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 20, 16), skin);
+  head.position.y = 1.63;
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.12, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), shirt);
+  cap.position.y = 1.65;
+  const legL = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.62, 4, 8), dark);
+  legL.position.set(-0.09, 0.42, 0);
+  const legR = legL.clone();
+  legR.position.x = 0.09;
+  for (const m of [torso, head, cap, legL, legR]) m.castShadow = true;
+  g.add(torso, head, cap, legL, legR);
+  scene.add(g);
+  const add = (m) => {
+    m.castShadow = true;
+    scene.add(m);
+    return m;
+  };
+  // cylinders run from base (shoulder side) to tip (hand side)
+  const limb = (rBase, rTip, mat) => add(new THREE.Mesh(new THREE.CylinderGeometry(rTip, rBase, 1, 10), mat));
+  const joint = (r) => add(new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), skin));
+  const arm = () => ({
+    upper: limb(0.045, 0.038, skin),
+    sleeve: limb(0.058, 0.052, shirt),
+    fore: limb(0.037, 0.03, skin),
+    elbow: joint(0.039),
+    fist: joint(0.043),
+  });
+  return { group: g, head, cap, legs: [legL, legR], scale: 1, arm: arm(), off: arm(), paddle: makePaddle(color, paddleScale) };
+}
+
+function setLimb(mesh, a, b) {
+  const len = a.distanceTo(b);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.scale.set(1, Math.max(0.01, len), 1);
+  mesh.quaternion.setFromUnitVectors(UP, b.clone().sub(a).normalize());
+}
+
+const _mid = new THREE.Vector3();
+function placeArm(parts, sh, el, hd) {
+  setLimb(parts.upper, sh, el);
+  setLimb(parts.sleeve, sh, _mid.copy(sh).lerp(el, 0.42));
+  setLimb(parts.fore, el, hd);
+  parts.elbow.position.copy(el);
+  parts.fist.position.copy(hd);
+}
+
+// ---------------------------------------------------------------- ball
+const ballMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(BALL_R, 20, 14),
+  new THREE.MeshStandardMaterial({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 })
+);
+ballMesh.castShadow = true;
+scene.add(ballMesh);
+
+const TRAIL_N = 14;
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_N * 3), 3));
+const TRAIL_COLOR = 0xf6ffb0; // orange after a smash
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: TRAIL_COLOR, transparent: true, opacity: 0.55 }));
+trail.frustumCulled = false;
+scene.add(trail);
+
+const marker = new THREE.Mesh(
+  new THREE.RingGeometry(0.11, 0.16, 32),
+  new THREE.MeshBasicMaterial({ color: 0xffee55, transparent: true, opacity: 0.7, depthWrite: false })
+);
+marker.rotation.x = -Math.PI / 2;
+marker.position.y = 0.016;
+marker.visible = false;
+scene.add(marker);
+
+// ---------------------------------------------------------------- hit guide (optional: G or the phone)
+// A ring where your paddle should meet the ball (drawn on screen, see #guide), an outer ring that
+// closes in on it as the moment to swing arrives, a countdown in seconds, and the ball glows once it
+// is in reach. In the 3D scene: a stem down to the court and a ring on the ground under the spot.
+const guide = { on: localStorage.getItem('pb-guide') !== 'off' };
+const GUIDE_COLOR = 0x35e0ff;
+const guideMat = (color, opacity) =>
+  new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+// a stem down to the court and a ring on the ground: depth is hard to judge in first person
+const guideStem = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)]),
+  new THREE.LineBasicMaterial({ color: GUIDE_COLOR, transparent: true, opacity: 0.55, depthTest: false })
+);
+guideStem.renderOrder = 19;
+guideStem.visible = false;
+scene.add(guideStem);
+const guideFoot = new THREE.Mesh(new THREE.RingGeometry(0.1, 0.14, 32), guideMat(GUIDE_COLOR, 0.55));
+guideFoot.rotation.x = -Math.PI / 2;
+guideFoot.renderOrder = 19;
+guideFoot.visible = false;
+scene.add(guideFoot);
+
+// calibration "reach sphere" + swept points
+const reachSphere = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 28, 18),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.08 })
+);
+reachSphere.visible = false;
+scene.add(reachSphere);
+const SWEEP_MAX = 900;
+const sweepGeo = new THREE.BufferGeometry();
+sweepGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SWEEP_MAX * 3), 3));
+sweepGeo.setDrawRange(0, 0);
+const sweepPoints = new THREE.Points(sweepGeo, new THREE.PointsMaterial({ color: 0xff7a1a, size: 0.05 }));
+sweepPoints.frustumCulled = false;
+scene.add(sweepPoints);
+
+// ---------------------------------------------------------------- arm model
+// The phone tells us which way the paddle points, not where the hand is, so the arm is inferred:
+//   - paddle tilted up, even straight up -> elbow bends, hand in front of the chest (ready position)
+//   - paddle tipped back past vertical  -> the arm goes up, paddle above the head (mouse: top of the screen)
+//   - paddle pointing out -> arm partly extended
+//   - out to the side / down -> full reach
+//   - across the body     -> elbow bends and the hand crosses in front (backhand)
+//   - swinging hard straightens the arm.
+// The hand position comes from that, then the elbow is solved with two-bone IK.
+// Everything here is in the body's own frame (facing -Z, +X = right), relative to the shoulder.
+function makeRig(heightM, hand, armLen, paddleScale) {
+  const s = heightM / 1.75;
+  return {
+    s,
+    hand,
+    upper: armLen * 0.47,
+    fore: armLen * 0.53,
+    reach: 0.24 * paddleScale, // hand -> paddle face centre
+    shoulder: new THREE.Vector3(0.2 * hand * s, 1.42 * s, 0),
+  };
+}
+
+// keep a point (relative to the shoulder) outside the torso, pushing it to the front
+function keepOutOfTorso(p, rig) {
+  const s = rig.s;
+  const y = p.y + rig.shoulder.y;
+  if (y < 0.7 * s || y > 1.55 * s) return;
+  const tx = p.x + rig.shoulder.x;
+  const R = 0.26 * s;
+  const r = Math.hypot(tx, p.z);
+  if (r >= R) return;
+  let nx = r < 1e-4 ? 0 : tx / r;
+  let nz = r < 1e-4 ? -1 : p.z / r;
+  if (nz > 0) nz = -nz;
+  const len = Math.hypot(nx, nz) || 1;
+  nx /= len;
+  nz /= len;
+  p.x = nx * R - rig.shoulder.x;
+  p.z = nz * R;
+}
+
+const _ikDir = new THREE.Vector3();
+const _pole = new THREE.Vector3();
+const _bend = new THREE.Vector3();
+function solveElbow(handPos, rig, out) {
+  const a = rig.upper;
+  const b = rig.fore;
+  const c = clamp(handPos.length(), Math.abs(a - b) + 1e-3, a + b - 1e-4);
+  _ikDir.copy(handPos).normalize();
+  handPos.copy(_ikDir).multiplyScalar(c);
+  const cosA = clamp((a * a + c * c - b * b) / (2 * a * c), -1, 1);
+  const along = a * cosA;
+  const height = Math.sqrt(Math.max(0, a * a - along * along));
+  // elbows point down, out to the side and a little back
+  _pole.set(0.55 * rig.hand, -1, 0.3).normalize();
+  _bend.copy(_pole).addScaledVector(_ikDir, -_pole.dot(_ikDir));
+  if (_bend.lengthSq() < 1e-6) _bend.set(rig.hand, 0, 0).addScaledVector(_ikDir, -_ikDir.x * rig.hand);
+  _bend.normalize();
+  return out.copy(_ikDir).multiplyScalar(along).addScaledVector(_bend, height);
+}
+
+const _tuck = new THREE.Vector3();
+const _ext = new THREE.Vector3();
+function armPose(d, rig, extend, out, lift = null) {
+  const s = rig.s;
+  const pitch = Math.asin(clamp(d.y, -1, 1));
+  const side = Math.atan2(d.x, -d.z) * rig.hand; // + toward the paddle-hand side
+  // near vertical the side angle means nothing (tiny wobbles swing it round), so it fades out there
+  const sideW = smooth01(Math.cos(pitch) / 0.5);
+  // Overhead. A paddle held straight up in front of your stomach and one held above your head point
+  // the same way, so for the phone the caller passes `lift` (paddle tipped back past vertical).
+  // Without it (mouse, CPU): tilted on toward vertical (~60 deg+) reaches above the head.
+  const overhead = lift == null ? smooth01((pitch - 50 * D2R) / (25 * D2R)) : lift;
+  // tilted up = ready position, hand tucked in front of the chest
+  const tuck = smooth01((pitch - 5 * D2R) / (30 * D2R)) * (1 - overhead);
+  const down = clamp(-pitch / (45 * D2R), 0, 1);
+  const outward = clamp(side / (70 * D2R), 0, 1) * sideW;
+  const across = clamp(-side / (70 * D2R), 0, 1) * sideW;
+  let rho = clamp(0.72 + 0.28 * Math.max(outward, down, overhead) - 0.6 * tuck - 0.25 * across * (1 - down) * (1 - overhead), 0.1, 1);
+  rho += (1 - rho) * extend * 0.7;
+  // tucked: hand in front of the chest, nudged toward where the paddle points; held upright
+  // (and not raised) it sits a little lower, in front of the stomach
+  const upright = smooth01((pitch - 50 * D2R) / (30 * D2R)) * (1 - overhead);
+  _tuck.set(0.06 * rig.hand * s + d.x * 0.14 * s, (1.12 - 0.1 * upright) * s, -0.3 * s + d.z * 0.14 * s).sub(rig.shoulder);
+  // extended: straight arm in line with the paddle; reaching across the body goes in front of the chest,
+  // reaching overhead leans a little forward (as you would, and so you can see it in first person)
+  const acrossRaw = Math.max(0, -d.x * rig.hand);
+  _ext.set(d.x, d.y, d.z - acrossRaw * 1.2 - overhead * 0.4).normalize().multiplyScalar((rig.upper + rig.fore) * 0.97);
+  out.hand.copy(_tuck).lerp(_ext, rho);
+  keepOutOfTorso(out.hand, rig);
+  solveElbow(out.hand, rig, out.elbow);
+  keepOutOfTorso(out.elbow, rig);
+  out.paddle.copy(out.hand).addScaledVector(d, rig.reach);
+  out.rho = rho;
+  return out;
+}
+
+// where the paddle face sits (relative to the standing shoulder) at the contact yaw, for a range of
+// heights. `crouch`: the body bends its knees when the paddle points down (the player does, the CPU doesn't).
+// `over`: the arm raised above the head (a smash straightens it), paddle from well up to tipped back.
+function buildReachTable(rig, crouch = false) {
+  const table = { fore: [], back: [], over: [], foreTop: -Infinity, overTop: -Infinity };
+  const pose = { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 };
+  const d = new THREE.Vector3();
+  for (const side of ['fore', 'back']) {
+    const yaw = (side === 'fore' ? 1 : -1) * rig.hand * NEUTRAL_YAW;
+    for (let i = 0; i <= 32; i++) {
+      const pitch = (-85 + i * 3) * D2R;
+      dirFromYawPitch(yaw, pitch, d);
+      armPose(d, rig, PLAN_EXTEND, pose);
+      const p = pose.paddle.clone();
+      if (crouch) p.y -= crouchFor(pitch) * CROUCH_DROP * rig.s;
+      table[side].push(p);
+    }
+  }
+  for (let i = 0; i <= 18; i++) {
+    const pitch = 30 + i * 4; // 30 .. 102 deg
+    dirFromYawPitch(rig.hand * 12 * D2R, pitch * D2R, d);
+    // In a smash the arm stays up while the paddle whips forward, coming down a little as it goes
+    // (see SWING_LIFT_RATE): about as far as it has by the time the paddle points this way.
+    armPose(d, rig, 1, pose, pitch >= 90 ? 1 : Math.exp(-(90 - pitch) / 150));
+    table.over.push(pose.paddle.clone());
+  }
+  table.foreTop = Math.max(...table.fore.map((p) => p.y));
+  table.overTop = Math.max(...table.over.map((p) => p.y));
+  return table;
+}
+function reachOffset(table, side, dy) {
+  let best = table[side][0];
+  let err = Infinity;
+  for (const p of table[side]) {
+    const e = Math.abs(p.y - dy);
+    if (e < err) {
+      err = e;
+      best = p;
+    }
+  }
+  return best;
+}
+
+// body frame -> world. The player faces -Z (no change); the CPU faces +Z (mirror x and z).
+function toWorld(local, origin, mirror, out) {
+  return out.set(mirror ? -local.x : local.x, local.y, mirror ? -local.z : local.z).add(origin);
+}
+
+let rigP = null;
+let tableP = null;
+let rigA = null;
+let tableA = null;
+
+// ---------------------------------------------------------------- controller (phone or mouse)
+const ctrl = {
+  source: 'none', // 'phone' | 'mouse' | 'none'
+  heightM: 1.72,
+  hand: 1, // 1 = right-handed, -1 = left-handed
+  armLen: 0.69,
+  armSource: 'height', // 'height' | 'measured'
+  armMeasure: null, // { r, n } streamed by the phone during the sweep
+  yawFix: new THREE.Quaternion(),
+  gainYaw: 1,
+  gainPitch: 1,
+  qRaw: new THREE.Quaternion(),
+  qSmooth: new THREE.Quaternion(),
+  hasOrientation: false,
+  gyroSpeed: 0, // rad/s from the phone
+  gyroSeen: false, // the phone reports its rotation rate (some browsers send none)
+  lift: 0, // 0 .. 1: phone paddle tipped back past vertical = arm raised overhead
+  crouch: 0, // 0 .. 1: knees bent, from the paddle pointing down (reaches low balls)
+  dir: new THREE.Vector3(0.3, -0.45, -0.84).normalize(), // paddle direction (world)
+  qPaddle: new THREE.Quaternion(),
+  normal: new THREE.Vector3(0, 0, -1), // paddle face normal
+  swingSpeed: 0, // m/s, paddle head
+  swingPeak: 0,
+  swingAt: -Infinity, // clock time of the last swing (a swing counts for SWING_WINDOW after it)
+  vel: new THREE.Vector3(), // paddle velocity relative to the body (smoothed)
+  extend: 0.2, // 0 relaxed .. 1 arm straightened by a fast swing
+  sweeping: false,
+  sweep: null,
+};
+const heightArm = (h) => 0.44 * h - 0.07; // shoulder-to-grip is roughly 44% of height minus the hand
+
+function rebuildPlayerRig() {
+  rigP = makeRig(ctrl.heightM, ctrl.hand, ctrl.armLen, PLAYER_PADDLE_SCALE);
+  tableP = buildReachTable(rigP, true);
+  if (vsPeer()) peerSend(helloMsg()); // the other desktop draws us with our height and hand
+}
+
+function setPlayerHeight(cm) {
+  ctrl.heightM = clamp(cm, 110, 220) / 100;
+  ctrl.armLen = heightArm(ctrl.heightM);
+  ctrl.armSource = 'height';
+  player.avatar.scale = ctrl.heightM / 1.75;
+  player.avatar.group.scale.setScalar(player.avatar.scale);
+  rebuildPlayerRig();
+}
+
+// deviceorientation (alpha, beta, gamma) -> device-to-world quaternion, world Y up.
+const _euler = new THREE.Euler();
+const _q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+function deviceQuat(a, b, g, out) {
+  _euler.set(b * D2R, a * D2R, -g * D2R, 'YXZ');
+  return out.setFromEuler(_euler).multiply(_q1);
+}
+
+// "Point the top of the phone at the screen": find the yaw that turns that heading into -Z (toward the net).
+function calibrateCenter() {
+  if (!ctrl.hasOrientation) return;
+  const fwd = AXIS_Y.clone().applyQuaternion(ctrl.qRaw);
+  const heading = Math.atan2(fwd.x, fwd.z);
+  ctrl.yawFix.setFromAxisAngle(AXIS_Y, Math.PI - heading);
+  ctrl.qSmooth.copy(ctrl.yawFix).multiply(ctrl.qRaw);
+}
+
+function basisQuat(dir, normalHint, out) {
+  // y axis = dir, z axis = face normal (as close to normalHint as possible)
+  const y = dir.clone().normalize();
+  let z = normalHint.clone().sub(y.clone().multiplyScalar(normalHint.dot(y)));
+  if (z.lengthSq() < 1e-4) z = new THREE.Vector3(0, 1, 0).sub(y.clone().multiplyScalar(y.y));
+  z.normalize();
+  const x = new THREE.Vector3().crossVectors(y, z);
+  return out.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+const mouse = { x: 0.35, y: 0.3 };
+window.addEventListener('pointermove', (e) => {
+  mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+  mouse.y = (e.clientY / window.innerHeight) * 2 - 1;
+});
+
+// The arm goes up quickly and comes down quickly, except during a fast swing: a smash whips the paddle
+// forward with the arm still up, and it comes down after.
+const SWING_LIFT_RATE = 3;
+function easeLift(target, dt) {
+  const rate = target < ctrl.lift && ctrl.swingSpeed >= SWING_MIN ? SWING_LIFT_RATE : 8;
+  ctrl.lift += (target - ctrl.lift) * (1 - Math.exp(-dt * rate));
+}
+
+const _rawDir = new THREE.Vector3();
+const _qa = new THREE.Quaternion();
+function updateControl(dt) {
+  if (ctrl.source === 'phone' && ctrl.hasOrientation) {
+    const target = _qa.copy(ctrl.yawFix).multiply(ctrl.qRaw);
+    ctrl.qSmooth.slerp(target, 1 - Math.exp(-dt * 40));
+    _rawDir.copy(AXIS_Y).applyQuaternion(ctrl.qSmooth);
+    const yaw = Math.atan2(_rawDir.x, -_rawDir.z);
+    const pitch = Math.asin(clamp(_rawDir.y, -1, 1));
+    if (ctrl.sweeping) recordSweep(yaw, pitch);
+    // Arm raised overhead: the paddle tipped back past vertical (top leaning toward you, as when you
+    // cock it behind your head). Held straight up it stays in front of you, the ready position.
+    const liftTarget = smooth01((_rawDir.z - 0.12) / 0.28) * smooth01((_rawDir.y - 0.55) / 0.3);
+    easeLift(liftTarget, dt);
+    const yawG = clamp(yaw * ctrl.gainYaw, -170 * D2R, 170 * D2R);
+    const pitchG = clamp(pitch * ctrl.gainPitch, -85 * D2R, 85 * D2R);
+    dirFromYawPitch(yawG, pitchG, ctrl.dir);
+    const fix = new THREE.Quaternion().setFromUnitVectors(_rawDir.clone().normalize(), ctrl.dir);
+    ctrl.qPaddle.copy(fix).multiply(ctrl.qSmooth);
+    ctrl.normal.copy(AXIS_Z).applyQuaternion(ctrl.qPaddle);
+  } else if (ctrl.source === 'mouse') {
+    const yaw = mouse.x * 115 * D2R;
+    const pitch = (-mouse.y * 80 + 5) * D2R; // bottom of the screen = low, top = straight up (overhead)
+    easeLift(smooth01((pitch - 50 * D2R) / (25 * D2R)), dt); // the top of the screen raises the arm
+    dirFromYawPitch(yaw, pitch, ctrl.dir);
+    basisQuat(ctrl.dir, new THREE.Vector3(0, 0.15, -1), ctrl.qPaddle);
+    ctrl.normal.copy(AXIS_Z).applyQuaternion(ctrl.qPaddle);
+  }
+}
+
+// --- 360 reach sweep: record how far the player actually rotates, scale the game arm to match
+const YAW_BINS = 8;
+const PITCH_BINS = 4;
+const SWEEP_TARGET = 24; // of 32 cells
+function startSweep() {
+  ctrl.sweeping = true;
+  ctrl.armMeasure = null;
+  ctrl.sweep = { yawMin: 0, yawMax: 0, pitchMin: 0, pitchMax: 0, cells: new Set(), lastPct: -1, n: 0 };
+  sweepGeo.setDrawRange(0, 0);
+}
+function recordSweep(yaw, pitch) {
+  const s = ctrl.sweep;
+  s.yawMin = Math.min(s.yawMin, yaw);
+  s.yawMax = Math.max(s.yawMax, yaw);
+  s.pitchMin = Math.min(s.pitchMin, pitch);
+  s.pitchMax = Math.max(s.pitchMax, pitch);
+  const yb = Math.floor(((clamp(yaw / D2R, -119.9, 119.9) + 120) / 240) * YAW_BINS);
+  const pb = Math.floor(((clamp(pitch / D2R, -69.9, 69.9) + 70) / 140) * PITCH_BINS);
+  s.cells.add(yb * PITCH_BINS + pb);
+  const pct = Math.min(1, s.cells.size / SWEEP_TARGET);
+  if (Math.round(pct * 20) !== s.lastPct) {
+    s.lastPct = Math.round(pct * 20);
+    send({ t: 'sweep-progress', pct });
+    setSetup('Swing your arm in big circles', 'Arm straight: high, low, out to the side and across your body.', pct);
+  }
+  if (pct >= 1) finishSweep();
+}
+function addSweepPoint(p) {
+  const s = ctrl.sweep;
+  if (!s) return;
+  const i = s.n % SWEEP_MAX;
+  sweepGeo.attributes.position.setXYZ(i, p.x, p.y, p.z);
+  sweepGeo.attributes.position.needsUpdate = true;
+  s.n++;
+  sweepGeo.setDrawRange(0, Math.min(s.n, SWEEP_MAX));
+}
+function finishSweep() {
+  if (!ctrl.sweeping) return;
+  ctrl.sweeping = false;
+  const s = ctrl.sweep;
+  const yawSpan = (s.yawMax - s.yawMin) / D2R;
+  const pitchSpan = (s.pitchMax - s.pitchMin) / D2R;
+  ctrl.gainYaw = yawSpan > 20 ? clamp(200 / yawSpan, 1, 1.5) : 1;
+  ctrl.gainPitch = pitchSpan > 20 ? clamp(140 / pitchSpan, 1, 1.4) : 1;
+  // Arm length: measured from the sweep when the phone reported enough brisk motion
+  // (centripetal acceleration / spin rate^2 = distance from the shoulder), otherwise from height.
+  const fromHeight = heightArm(ctrl.heightM);
+  const m = ctrl.armMeasure;
+  let measured = null;
+  if (m && m.n >= 40 && m.r > 0.3 && m.r < 1.1) {
+    measured = m.r;
+    ctrl.armLen = 0.3 * fromHeight + 0.7 * clamp(m.r, 0.8 * fromHeight, 1.25 * fromHeight);
+    ctrl.armSource = 'measured';
+  } else {
+    ctrl.armLen = fromHeight;
+    ctrl.armSource = 'height';
+  }
+  rebuildPlayerRig();
+  const coverage = Math.min(1, s.cells.size / SWEEP_TARGET);
+  send({ t: 'calib-done', gainYaw: ctrl.gainYaw, gainPitch: ctrl.gainPitch, armLen: ctrl.armLen, measured, coverage });
+  setSetup(
+    'Calibrated!',
+    `Arm ${Math.round(ctrl.armLen * 100)} cm ${measured ? '(measured from your sweep)' : '(from your height)'}. Tilt the paddle up to hold it in front of you, tip it back past straight up to reach above your head, and swing to hit. Tap <b>Play</b> on your phone.`,
+    null
+  );
+}
+
+// ---------------------------------------------------------------- physics
+function stepBall(b, dt, ev) {
+  ev.bounce = false;
+  ev.cross = false;
+  ev.fence = false;
+  const pz = b.z;
+  b.vy -= G * dt;
+  b.x += b.vx * dt;
+  b.y += b.vy * dt;
+  b.z += b.vz * dt;
+  if (b.y < BALL_R && b.vy < 0) {
+    b.y = BALL_R + (BALL_R - b.y) * BOUNCE_Y;
+    b.vy = -b.vy * BOUNCE_Y;
+    b.vx *= BOUNCE_XZ;
+    b.vz *= BOUNCE_XZ;
+    if (Math.abs(b.vy) < 0.25) b.vy = 0;
+    ev.bounce = true;
+  }
+  // the fence round the court stops the ball (a smash kicks up and flies into it); above it, it goes over
+  if (b.y < FENCE_H) {
+    if (Math.abs(b.z) > FENCE_Z - BALL_R && b.z * b.vz > 0) {
+      b.z = Math.sign(b.z) * (FENCE_Z - BALL_R);
+      b.vz *= -0.2;
+      b.vx *= 0.5;
+      ev.fence = true;
+    }
+    if (Math.abs(b.x) > FENCE_X - BALL_R && b.x * b.vx > 0) {
+      b.x = Math.sign(b.x) * (FENCE_X - BALL_R);
+      b.vx *= -0.2;
+      b.vz *= 0.5;
+      ev.fence = true;
+    }
+  }
+  if (pz > 0 !== b.z > 0) ev.cross = true;
+  return ev;
+}
+
+// launch velocity for a high ball (a lob or a pop-up) that peaks at height `top` and lands at (tx, tz)
+function solveLob(from, tx, tz, top) {
+  const h = Math.max(top, from.y + 0.3);
+  const vy = Math.sqrt(2 * G * (h - from.y));
+  const t = vy / G + Math.sqrt((2 * (h - BALL_R)) / G);
+  return { vx: (tx - from.x) / t, vy, vz: (tz - from.z) / t };
+}
+
+// A smash: hit down into their court as fast as `hSpeed` goes, aimed short (it kicks up and away from
+// them) and only as deep as it takes to clear the net. null when the ball is too low to hit down on.
+function solveSmash(from, tx, hSpeed, shortZ) {
+  for (let tz = shortZ; tz >= -(HALF_L - 0.3); tz -= 0.25) {
+    const dx = tx - from.x;
+    const dz = tz - from.z;
+    const t = Math.hypot(dx, dz) / hSpeed;
+    const vx = dx / t;
+    const vz = dz / t;
+    const vy = (BALL_R - from.y + 0.5 * G * t * t) / t;
+    const tn = -from.z / vz;
+    const yn = from.y + vy * tn - 0.5 * G * tn * tn;
+    // clear the net with room to spare: the rules check the ball one physics step past the net, and a
+    // smash drops a few centimetres in a step
+    const spare = 0.06 + Math.abs(vy - G * tn) * DT;
+    if (vy < 1 && yn > netHeightAt(from.x + vx * tn) + BALL_R + spare) return { vx, vy, vz };
+  }
+  return null;
+}
+
+// launch velocity that lands at (tx, tz) with the given horizontal speed, raised until it clears the net
+function solveShot(from, tx, tz, hSpeed) {
+  let sp = hSpeed;
+  const dx = tx - from.x;
+  const dz = tz - from.z;
+  const d = Math.max(0.3, Math.hypot(dx, dz));
+  for (let i = 0; i < 40; i++) {
+    const t = d / sp;
+    const vx = dx / t;
+    const vz = dz / t;
+    const vy = (BALL_R - from.y + 0.5 * G * t * t) / t;
+    if (from.z > 0 === tz > 0) return { vx, vy, vz }; // not crossing the net
+    const tn = -from.z / vz;
+    const yn = from.y + vy * tn - 0.5 * G * tn * tn;
+    const xn = from.x + vx * tn;
+    if (yn > netHeightAt(xn) + BALL_R + 0.08 || sp < 3) return { vx, vy, vz };
+    sp *= 0.93;
+  }
+  return { vx: 0, vy: 5, vz: 0 };
+}
+
+// Find where the ball can best be hit on `side` after it bounces there: on the way down at a
+// comfortable height, or on the rise when waiting for it would mean standing far behind the baseline.
+const _ev = { bounce: false, cross: false, fence: false };
+const DEEP_LIMIT = HALF_L + 2; // furthest behind the baseline we wait for a ball to come down
+function predict(side, maxH, deepLimit = DEEP_LIMIT, riseMin = 0.4) {
+  const b = { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz };
+  let bounces = 0;
+  let landing = null;
+  let rise = null;
+  for (let i = 0; i < 720; i++) {
+    stepBall(b, DT, _ev);
+    const onSide = side === 'P' ? b.z > 0 : b.z < 0;
+    if (_ev.bounce && onSide) {
+      bounces++;
+      if (!landing) landing = { x: b.x, z: b.z, t: (i + 1) * DT, out: !inBounds(b) };
+      if (bounces >= 2) break;
+    }
+    if (onSide && bounces === 1) {
+      if (!rise && b.vy > 0 && b.y >= riseMin) rise = { x: b.x, y: b.y, z: b.z, t: (i + 1) * DT };
+      if (b.vy <= 0 && b.y <= maxH) {
+        if (Math.abs(b.z) <= deepLimit || !rise) {
+          return { contact: new THREE.Vector3(b.x, Math.max(0.25, b.y), b.z), t: (i + 1) * DT, landing };
+        }
+        break; // too deep: take it on the rise instead
+      }
+    }
+  }
+  if (rise) return { contact: new THREE.Vector3(rise.x, rise.y, rise.z), t: rise.t, landing };
+  return { contact: null, landing };
+}
+
+const inBounds = (b) => Math.abs(b.x) <= HALF_W + BALL_R && Math.abs(b.z) <= HALF_L + BALL_R;
+
+// ---------------------------------------------------------------- game state
+// drop: how far bent knees have lowered the body (m), set each frame by drawBody
+// stance: where you wait between shots, an index into STANCES (steps move you)
+const player = { pos: new THREE.Vector3(0, 0, 5.8), vel: new THREE.Vector3(), avatar: makeAvatar(0xff7a1a, PLAYER_PADDLE_SCALE), plan: null, drop: 0, stance: 0 };
+const cpu = {
+  pos: new THREE.Vector3(0, 0, -5.8),
+  drop: 0,
+  avatar: makeAvatar(0x7b5cff, CPU_PADDLE_SCALE),
+  plan: null,
+  armDir: new THREE.Vector3(-0.35, -0.8, 0.45).normalize(),
+  swingT: 0,
+};
+cpu.avatar.group.rotation.y = Math.PI;
+const ball = { x: 0, y: 1, z: 4, vx: 0, vy: 0, vz: 0, state: 'hidden' }; // hidden | held | live | dead
+// hits: shots so far this point, the serve is 1 (the serve and the return have to bounce: no volleys)
+// smash: the last shot was a smash
+const rally = { lastHitter: null, bounces: 0, hits: 0, smash: false };
+const match = { you: 0, cpu: 0, server: 'P', over: false, overAt: 0 };
+const view = { mode: 'pov' }; // pov | chase
+let phase = 'lobby'; // lobby | setup | play
+let clock = 0;
+let cpuServeAt = Infinity;
+let nextServeAt = Infinity;
+
+// ---------------------------------------------------------------- online match (two desktops)
+// Paired with another desktop, the opponent at the far end is that player instead of the CPU. Each
+// desktop runs its own copy of the rally in its own frame (you at +Z), so everything sent is turned
+// half round (x and z flipped) on arrival. Whoever hits sends the ball's new position and speed, and the
+// other desktop catches the ball up for the time the message took. Whoever the ball is heading to makes
+// the call on it (in, out, net, missed): that desktop sees it without any delay.
+const net = {
+  name: cleanName(localStorage.getItem('pb-name')) || `Player ${Math.floor(100 + Math.random() * 900)}`,
+  state: 'off', // off | hosting | paired
+  role: null, // host | guest: the host serves first and starts each match
+  hostId: null, // our match code while hosting
+  peerName: '',
+  list: [], // open matches on the server
+  shareUrl: '', // where other desktops open the game
+  sentReady: false, // our paddle is ready and the other desktop knows
+  peerReady: false,
+  live: false, // an online match is being played
+  matchNo: 0, // which match this is, so a late message from the last one is ignored
+  rtt: 0.08, // s, round trip to the other desktop (smoothed)
+  remote: null, // their latest pose, in our frame
+  lastHeard: 0, // performance.now() of their last message
+  lastSent: 0,
+  pendingCall: null, // our own call on our own shot, used only if theirs never comes
+  againAt: -Infinity, // guest: when we last asked for a new match
+  msg: '', // shown in the online panel, e.g. "No open match with code …"
+  msgUntil: 0,
+};
+function cleanName(s) {
+  return String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 20);
+}
+const vsPeer = () => net.state === 'paired';
+const oppName = () => (vsPeer() ? net.peerName : 'CPU');
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const rallyId = () => match.you + match.cpu; // points played so far: the same on both desktops
+const Q_HALF_TURN = new THREE.Quaternion().setFromAxisAngle(AXIS_Y, Math.PI); // their frame -> ours
+const ballFix = new THREE.Vector3(); // eases the drawn ball onto a corrected path instead of jumping
+const helloMsg = () => ({ k: 'hello', name: net.name, h: ctrl.heightM, hand: ctrl.hand, arm: ctrl.armLen });
+function peerSend(d) {
+  send({ t: 'peer', d });
+}
+
+// Before the ball bounces on your side: the best spot to meet it in the air, as a volley (`volley`, the
+// one nearest where you wait) and above your head (`over`, a smash: the one closest to you). Each with
+// where to stand, only if you can get there in time, and never with your feet in the kitchen.
+const _air = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+function airContacts(home) {
+  const b = Object.assign(_air, { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz });
+  const sh = rigP.shoulder;
+  const res = { volley: null, over: null };
+  let bestVolley = Infinity;
+  let bestOver = Infinity;
+  for (let i = 1; i <= 600; i++) {
+    stepBall(b, DT, _ev);
+    if (_ev.bounce || _ev.fence || b.z > HALF_L + 3) break;
+    if (i % 3 || b.z < 1.2) continue; // (over the kitchen is fine, as long as your feet are behind it)
+    const dy = b.y - sh.y; // relative to the standing shoulder
+    const over = dy > tableP.foreTop + 0.08; // higher than a normal swing reaches: arm up, overhead
+    if (b.y < VOLLEY_MIN || dy > tableP.overTop + 0.15) continue;
+    const side = over ? 'over' : (b.x - player.pos.x) * ctrl.hand > -0.45 ? 'fore' : 'back';
+    const off = reachOffset(tableP, side, dy);
+    const sx = clamp(b.x - sh.x - off.x, -5, 5);
+    const sz = b.z - off.z;
+    if (sz < KITCHEN + 0.15) continue;
+    const t = i * DT;
+    const travel = Math.hypot(sx - player.pos.x, sz - player.pos.z);
+    if (travel / PLAYER_SPEED + 0.25 > t) continue; // can't get there in time
+    if (over) {
+      // close to you, and at a comfortable height for an overhead (arm up, paddle up and a bit forward)
+      const cost = travel + 1.5 * Math.abs(dy - tableP.over[10].y);
+      if (cost < bestOver) {
+        bestOver = cost;
+        res.over = { kind: 'over', contact: new THREE.Vector3(b.x, b.y, b.z), stand: new THREE.Vector3(sx, 0, sz), t };
+      }
+    } else {
+      // near where you wait, at a comfortable height (not down at your feet, not up at your face)
+      const cost = Math.abs(sz - home) + 0.25 * travel + 1.5 * Math.max(0, 0.65 - b.y) + Math.max(0, b.y - 1.35);
+      if (cost < bestVolley) {
+        bestVolley = cost;
+        res.volley = { kind: 'volley', contact: new THREE.Vector3(b.x, b.y, b.z), stand: new THREE.Vector3(sx, 0, sz), t };
+      }
+    }
+  }
+  return res;
+}
+
+function planPlayer() {
+  // a comfortable height: on the way down below waist-chest height, or on the rise above the knees
+  // (waiting deep behind the baseline is fine for you, the court runs back to 10.5 m)
+  const pr = predict('P', 1.05, HALF_L + 3.6, 0.7);
+  // contact: where the paddle should meet the ball, at clock time `at` (the hit guide shows both).
+  // kind: 'bounce' (after it bounces), 'volley' or 'over' (in the air; over = a smash).
+  // stepHint: you're back at the baseline and could smash this one from further up.
+  const plan = { landing: pr.landing, target: null, contact: null, at: 0, out: !!(pr.landing && pr.landing.out), kind: 'bounce', stepHint: false };
+  // In the air: up the court, or a high ball dropping near you at the baseline. Not the serve or the
+  // return, those have to bounce.
+  const home = STANCES[player.stance].z;
+  const air = !plan.out && rally.hits >= 3 ? airContacts(home) : null;
+  let pick = null;
+  if (air) {
+    if (air.over && (player.stance > 0 || air.over.stand.z >= home - 1.2)) pick = air.over;
+    else if (air.volley && player.stance > 0) pick = air.volley;
+    else if (air.over) plan.stepHint = true;
+  }
+  if (pick) {
+    plan.kind = pick.kind;
+    plan.target = pick.stand;
+    plan.contact = pick.contact;
+    plan.at = clock + pick.t;
+  } else if (pr.contact && !plan.out) {
+    const forehand = (pr.contact.x - player.pos.x) * ctrl.hand > -0.45;
+    // Low balls: you reach them by pointing the paddle down, which bends your knees (see crouchFor),
+    // so stand where a paddle pointed down meets them. Not below 0.3 m: lower still the paddle only
+    // reaches beside your feet, so the ball is better met a little in front of you there.
+    const off = reachOffset(tableP, forehand ? 'fore' : 'back', Math.max(pr.contact.y, 0.3) - rigP.shoulder.y);
+    plan.target = new THREE.Vector3(
+      clamp(pr.contact.x - rigP.shoulder.x - off.x, -5, 5),
+      0,
+      clamp(pr.contact.z - off.z, 0.4, 10.5)
+    );
+    plan.contact = pr.contact;
+    plan.at = clock + pr.t;
+  }
+  player.plan = plan;
+}
+
+function planCpu() {
+  const pr = predict('A', 1.15);
+  const miss = rally.smash ? 1 - assist.aiSmash : assist.aiMiss; // a smash mostly gets past it
+  const plan = { contact: pr.contact, target: null, leave: false, whiff: Math.random() < miss };
+  if (pr.landing && pr.landing.out && Math.random() > 0.12) plan.leave = true;
+  if (pr.contact && !plan.leave) {
+    const forehand = pr.contact.x - cpu.pos.x < 0.45; // CPU faces +Z, its forehand is toward -X
+    const off = reachOffset(tableA, forehand ? 'fore' : 'back', pr.contact.y - rigA.shoulder.y);
+    plan.target = new THREE.Vector3(pr.contact.x + rigA.shoulder.x + off.x, 0, clamp(pr.contact.z + off.z, -10.5, -0.4));
+  }
+  cpu.plan = plan;
+}
+
+// ---------------------------------------------------------------- rules & scoring
+function pointTo(winner, reason) {
+  if (ball.state !== 'live') return;
+  if (vsPeer() && rally.lastHitter === 'P') {
+    // our own shot: the other desktop makes the call. Keep ours in case theirs never comes.
+    if (!net.pendingCall) net.pendingCall = { winner, reason, at: clock, n: rallyId() };
+    return;
+  }
+  awardPoint(winner, reason);
+  if (vsPeer()) peerSend({ k: 'pt', w: winner, r: reason, sc: [match.you, match.cpu], g: net.matchNo });
+}
+
+function awardPoint(winner, reason, score = null) {
+  ball.state = 'dead';
+  net.pendingCall = null;
+  marker.visible = false;
+  player.plan = null;
+  cpu.plan = null;
+  if (score) [match.you, match.cpu] = score;
+  else if (winner === 'P') match.you++;
+  else match.cpu++;
+  match.server = winner;
+  updateScore();
+  const lead = Math.abs(match.you - match.cpu);
+  if ((match.you >= WIN_SCORE || match.cpu >= WIN_SCORE) && lead >= 2) {
+    match.over = true;
+    match.overAt = clock;
+    const youWon = match.you > match.cpu;
+    banner(youWon ? 'YOU WIN!' : `${esc(oppName().toUpperCase())} WINS`, `${match.you} – ${match.cpu} · press R or swing hard to play again`, 0);
+    sfxWin(youWon);
+    sendScore(youWon ? 'You win!' : `${oppName()} wins`, true);
+    return;
+  }
+  banner(reason, winner === 'P' ? 'Point: YOU' : `Point: ${esc(oppName())}`, 1500);
+  sendScore(reason);
+  nextServeAt = clock + 1.7;
+}
+
+function sendScore(msg, over = false) {
+  send({ t: 'score', you: match.you, cpu: match.cpu, msg, over, opp: vsPeer() ? net.peerName : null });
+}
+
+function setupServe() {
+  nextServeAt = Infinity;
+  cpuServeAt = Infinity; // a new match started during the CPU's serve countdown
+  Object.assign(rally, { lastHitter: null, bounces: 0, hits: 0, smash: false });
+  player.plan = null;
+  cpu.plan = null;
+  marker.visible = false;
+  ball.vx = ball.vy = ball.vz = 0;
+  ball.state = 'held';
+  player.vel.set(0, 0, 0);
+  setStance(0); // every point starts back at the baseline
+  const evenScore = (match.server === 'P' ? match.you : match.cpu) % 2 === 0;
+  if (match.server === 'P') {
+    player.pos.set(evenScore ? 1.5 : -1.5, 0, HALF_L + 0.35);
+    cpu.pos.set(evenScore ? -1.5 : 1.5, 0, -HALF_L + 0.5);
+    banner('Your serve', 'Swing to serve', 1300);
+  } else {
+    cpu.pos.set(evenScore ? -1.5 : 1.5, 0, -HALF_L - 0.35);
+    player.pos.set(evenScore ? 1.5 : -1.5, 0, HALF_L - 0.6);
+    if (vsPeer()) banner(`${esc(net.peerName)} serves`, '', 1300); // they swing when they're ready
+    else cpuServeAt = clock + 1.4;
+  }
+  updateScore();
+}
+
+function startMatch() {
+  // online, the host serves first
+  Object.assign(match, { you: 0, cpu: 0, server: vsPeer() && net.role === 'guest' ? 'A' : 'P', over: false });
+  net.pendingCall = null;
+  phase = 'play';
+  hide('setup');
+  if (ctrl.source !== 'none') hide('lobby'); // no paddle (the phone dropped out): keep showing how to connect
+  show('score');
+  show('court');
+  setupServe();
+  sendScore('Game on!');
+  renderOnline();
+}
+
+function rules(ev) {
+  if (ev.fence) {
+    // into the fence: out if it never bounced on their side, a winner if it bounced in first
+    const side = ball.z > 0 ? 'P' : 'A';
+    if (side === rally.lastHitter || rally.bounces === 0) pointTo(opp(rally.lastHitter), 'Out!');
+    else pointTo(rally.lastHitter, side === 'P' ? 'Missed it' : 'Winner!');
+    return;
+  }
+  if (ev.cross) {
+    if (Math.abs(ball.x) < NET_POST_X + 0.05 && ball.y - BALL_R < netHeightAt(ball.x)) {
+      // into the net: kill it on the hitter's side
+      const hitterSide = rally.lastHitter === 'P' ? 1 : -1;
+      ball.z = hitterSide * (BALL_R + 0.02);
+      ball.vz = hitterSide * 0.4;
+      ball.vx *= 0.3;
+      ball.vy = Math.min(0, ball.vy);
+      sfx(180, 0.12, 'sine', 0.25);
+      pointTo(opp(rally.lastHitter), 'Into the net');
+      return;
+    }
+    rally.bounces = 0;
+  }
+  if (ev.bounce) {
+    const side = ball.z > 0 ? 'P' : 'A';
+    if (side === rally.lastHitter) {
+      pointTo(opp(side), 'Fault');
+      return;
+    }
+    rally.bounces++;
+    if (rally.bounces === 1 && !inBounds(ball)) pointTo(side, 'Out!');
+    else if (rally.bounces >= 2) pointTo(rally.lastHitter, side === 'P' ? 'Missed it' : 'Winner!');
+  }
+}
+
+// ---------------------------------------------------------------- stepping up and back the court
+// A swipe up on the phone, a tap on a spot there, a real step toward the screen (the phone feels it), W, ↑ or the mouse wheel moves
+// you up one spot, a step back moves you back. Where you wait decides how you take the next ball.
+function setStance(n) {
+  n = clamp(Math.round(n), 0, STANCES.length - 1);
+  const changed = n !== player.stance;
+  player.stance = n;
+  showCourt();
+  send({ t: 'stance', n });
+  // the ball already on its way to you: meet it from the new spot
+  if (changed && ball.state === 'live' && rally.lastHitter !== 'P') planPlayer();
+  return changed;
+}
+
+// d: +1 a step up the court, -1 a step back. Or `to`: straight to that spot (tapped on the phone).
+function stepCourt(d, to = null) {
+  if (phase !== 'play') return;
+  const n = to == null ? player.stance + Math.sign(d) : clamp(Math.round(to), 0, STANCES.length - 1);
+  const up = n > player.stance;
+  if (ball.state !== 'live') {
+    // each point starts at the baseline: stepping back to your spot between points is fine
+    if (up) toast('Step in once the ball is in play');
+    send({ t: 'stance', n: player.stance });
+    return;
+  }
+  if (n === player.stance || n < 0 || n >= STANCES.length) {
+    if (d > 0 && n >= STANCES.length) toast('Already at the net');
+    send({ t: 'stance', n: player.stance });
+    return;
+  }
+  setStance(n);
+  toast(`${up ? '▲' : '▼'} ${STANCES[n].name}`);
+  sfx(up ? 330 : 250, 0.07, 'sine', 0.16);
+}
+
+// ---------------------------------------------------------------- hitting
+const paddlePrev = new THREE.Vector3();
+const paddleNow = new THREE.Vector3();
+let hitCooldown = 0;
+
+// closest approach of two points moving in straight lines over one physics step
+const _r0 = new THREE.Vector3();
+const _dr = new THREE.Vector3();
+function sweptClosest(b0, b1, p0, p1, out) {
+  _r0.subVectors(b0, p0);
+  _dr.subVectors(b1, p1).sub(_r0);
+  const dd = _dr.lengthSq();
+  out.t = dd > 1e-9 ? clamp(-_r0.dot(_dr) / dd, 0, 1) : 0;
+  out.d = _r0.addScaledVector(_dr, out.t).length();
+  return out;
+}
+
+const _hitPaddle = { d: 0, t: 0 };
+const _hitBody = { d: 0, t: 0 };
+const _chest = new THREE.Vector3();
+function tryPlayerHit(b0, b1, p0, p1) {
+  if (hitCooldown > 0) return;
+  const held = ball.state === 'held' && match.server === 'P';
+  const live = ball.state === 'live' && ball.z > -0.05 && rally.lastHitter !== 'P';
+  if (!held && !live) return;
+  // every hit (and the serve) needs a swing: a paddle held still lets the ball through
+  if (clock - ctrl.swingAt > SWING_WINDOW) return;
+  // Contact is taken where the ball passes closest (t < 1: not while it is still coming in), so the
+  // ball turns around near the paddle rather than at the edge of the zone.
+  const hp = sweptClosest(b0, b1, p0, p1, _hitPaddle);
+  let t = hp.t;
+  let off = hp.d / zone.r;
+  let hit = hp.d <= Math.min(0.15, zone.r) || (hp.t < 1 && hp.d <= zone.r);
+  if (!hit && live && zone.bodyR > 0) {
+    // Large: a ball coming straight at you is hit by swinging as it reaches the space in front of your chest
+    const s = rigP.s;
+    _chest.set(player.pos.x + 0.05 * ctrl.hand * s, 1.12 * s - player.drop, player.pos.z - 0.38 * s);
+    const hb = sweptClosest(b0, b1, _chest, _chest, _hitBody);
+    if (hb.t < 1 && hb.d <= zone.bodyR) {
+      hit = true;
+      t = hb.t;
+      off = 0.7;
+    }
+  }
+  if (!hit) return;
+  const contact = b0.clone().lerp(b1, t);
+  if (live && contact.z > player.pos.z + 0.35) return; // already past you
+  playerHit(contact, clamp(off, 0, 1));
+}
+
+function playerHit(contact, offCenter) {
+  const p = clamp((ctrl.swingPeak - 2) / 13, 0, 1);
+  // aim from contact timing: meet the ball early (out in front) = cross-court,
+  // late (beside you) = down the line / inside-out. Works the same for forehand and backhand.
+  const armYaw = Math.atan2(ctrl.dir.x, -ctrl.dir.z);
+  const neutral = (armYaw * ctrl.hand >= 0 ? 1 : -1) * ctrl.hand * NEUTRAL_YAW;
+  const aim = clamp((armYaw - neutral) / (40 * D2R), -1, 1); // -1 = far left line, +1 = far right line
+  // loft from the face: open face (screen turned to the sky) = lob, closed hard = into the net
+  const n = ctrl.normal.clone();
+  if (n.z > 0) n.negate();
+  const err = offCenter * offCenter * (0.2 + p * 0.6);
+  let v = null;
+  // Smash: a hard swing at a ball above your head (at the net, from shoulder height). Hit down at the
+  // open court: where the paddle points, or, with it pointing up (as it does overhead), away from them.
+  const live = ball.state === 'live';
+  const smashY = (contact.z < KITCHEN + 1.4 ? SMASH_Y_NET : SMASH_Y) * rigP.s;
+  if (live && contact.y >= smashY && p >= SMASH_POWER) {
+    const pitch = Math.asin(clamp(ctrl.dir.y, -1, 1));
+    const w = smooth01((70 * D2R - pitch) / (35 * D2R)); // how much the paddle's aim counts
+    const away = (cpu.pos.x > 0.3 ? -1 : cpu.pos.x < -0.3 ? 1 : Math.sign(Math.random() - 0.5)) * rand(1.3, 2.4);
+    const tx = clamp(w * aim * (HALF_W - 0.5) + (1 - w) * away + gauss() * err, -(HALF_W - 0.2), HALF_W - 0.2);
+    v = solveSmash(contact, tx, 15 + p * 11, -(2.4 + p * 1.2));
+  }
+  const smash = !!v;
+  if (!v) {
+    let tz = -(1.8 + p * 4.3);
+    let hSpeed = 7 + p * 13;
+    if (n.y > 0.5) {
+      tz = -(5.3 + p * 1.2);
+      hSpeed = 6 + p * 2.5;
+    }
+    const tx = clamp(aim * (HALF_W - 0.35) + gauss() * err, -4, 4);
+    tz += gauss() * err * 0.7;
+    v = solveShot(contact, tx, tz, hSpeed);
+    if (n.y < -0.6 && p > 0.4) v.vy *= 0.45; // rolled it over
+  }
+  Object.assign(ball, { x: contact.x, y: Math.max(contact.y, BALL_R + 0.02), z: contact.z, vx: v.vx, vy: v.vy, vz: v.vz, state: 'live' });
+  rally.lastHitter = 'P';
+  rally.bounces = 0;
+  rally.hits++;
+  rally.smash = smash;
+  player.plan = null;
+  hitCooldown = 0.25;
+  net.pendingCall = null;
+  if (vsPeer()) peerSend({ k: 'hit', b: [ball.x, ball.y, ball.z, ball.vx, ball.vy, ball.vz], g: net.matchNo, n: rallyId(), s: smash ? 1 : 0 });
+  else planCpu();
+  lastHitSpeed = ctrl.swingPeak;
+  lastHitSmash = smash;
+  if (smash) smashFx('SMASH!');
+  else {
+    trail.material.color.setHex(TRAIL_COLOR);
+    sfx(520 + p * 380, 0.07, 'square', 0.22);
+  }
+  send({ t: 'hit', power: smash ? 1 : p, smash });
+}
+
+// the ball you hit back: deep, short (a drop), or high when it gets away from them
+function cpuHit() {
+  const from = new THREE.Vector3(ball.x, ball.y, ball.z);
+  const atNet = player.pos.z < 4.6; // you've come up the court
+  const hard = Math.hypot(ball.vx, ball.vz) > 14;
+  // A pop-up (a ball you can smash, if you're up the court): more often off your hard shots, always
+  // when it got its paddle on your smash. A lob when you're up at the net.
+  const pop = rally.smash ? 1 : assist.aiPop + (hard ? 0.12 : 0) + (atNet ? 0.05 : 0);
+  const lob = atNet ? assist.aiLob : 0.02;
+  const r = Math.random();
+  let v;
+  if (r < pop) {
+    const tx = clamp(rand(-2.0, 2.0) + gauss() * assist.aiErr * 0.3, -2.9, 2.9);
+    v = solveLob(from, tx, rand(2.6, 4.4) + gauss() * assist.aiErr * 0.3, rand(3.0, 4.2));
+  } else if (r < pop + lob) {
+    v = solveLob(from, rand(-2.2, 2.2) + gauss() * assist.aiErr * 0.3, rand(5.0, 6.2) + gauss() * assist.aiErr * 0.4, rand(4.2, 5.4));
+  } else {
+    const deep = Math.random() < 0.72;
+    let tx = Math.random() < 0.6 ? (player.pos.x > 0 ? rand(-2.7, 0.3) : rand(-0.3, 2.7)) : rand(-2.6, 2.6);
+    let tz = deep ? rand(3.6, 6.2) : rand(0.9, 2.0);
+    let hSpeed = deep ? rand(9, 15) : rand(5, 7);
+    if (deep && atNet && Math.random() < 0.35) {
+      // at your feet: dipping as it reaches you
+      tz = clamp(player.pos.z + rand(-0.4, 0.9), 2.4, 6.2);
+      hSpeed = rand(10, 13);
+    }
+    tx += gauss() * assist.aiErr * 0.45;
+    tz += gauss() * assist.aiErr * 0.45;
+    v = solveShot(from, tx, tz, hSpeed);
+  }
+  Object.assign(ball, { vx: v.vx, vy: v.vy, vz: v.vz, state: 'live' });
+  rally.lastHitter = 'A';
+  rally.bounces = 0;
+  rally.hits++;
+  rally.smash = false;
+  trail.material.color.setHex(TRAIL_COLOR);
+  cpu.plan = null;
+  cpu.swingT = 0.3;
+  planPlayer();
+  sfx(440, 0.07, 'square', 0.18);
+}
+
+function cpuServe() {
+  cpuServeAt = Infinity;
+  const tx = -Math.sign(cpu.pos.x || 1) * rand(0.8, 2.4);
+  const tz = rand(4.2, 6.2);
+  const v = solveShot(new THREE.Vector3(ball.x, ball.y, ball.z), tx, tz, rand(9, 11));
+  Object.assign(ball, { vx: v.vx, vy: v.vy, vz: v.vz, state: 'live' });
+  rally.lastHitter = 'A';
+  rally.bounces = 0;
+  rally.hits = 1;
+  trail.material.color.setHex(TRAIL_COLOR);
+  cpu.swingT = 0.3;
+  planPlayer();
+  sfx(440, 0.07, 'square', 0.18);
+}
+
+// A smash: the big moment. Shake the view, a heavier sound, an orange trail.
+const fx = { shake: 0 };
+function smashFx(text, sub = '') {
+  fx.shake = 0.35;
+  trail.material.color.setHex(0xffa040);
+  banner(`<span class="smash">${text}</span>`, sub, 750);
+  sfx(140, 0.3, 'sawtooth', 0.28);
+  sfx(980, 0.09, 'square', 0.22);
+}
+
+// ---------------------------------------------------------------- per-frame updates
+function moveToward(pos, target, maxStep) {
+  const d = target.clone().sub(pos);
+  d.y = 0;
+  const len = d.length();
+  if (len > maxStep) d.multiplyScalar(maxStep / len);
+  pos.add(d);
+}
+
+// smooth, acceleration-limited movement for the player (comfortable in first person)
+const _desired = new THREE.Vector3();
+const _dv = new THREE.Vector3();
+function steer(actor, target, maxSpeed, accel, dt) {
+  _desired.set(0, 0, 0);
+  if (target) {
+    _desired.subVectors(target, actor.pos);
+    _desired.y = 0;
+    _desired.multiplyScalar(5);
+    if (_desired.length() > maxSpeed) _desired.setLength(maxSpeed);
+  }
+  _dv.subVectors(_desired, actor.vel);
+  const maxDv = accel * dt;
+  if (_dv.length() > maxDv) _dv.setLength(maxDv);
+  actor.vel.add(_dv);
+  actor.pos.addScaledVector(actor.vel, dt);
+}
+
+// pose both arms and the paddle; returns the paddle shoulder in world space.
+// crouch 0 .. 1 bends the knees: the whole body goes down and the legs get shorter, feet on the ground.
+const _pose = { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 };
+const _l = new THREE.Vector3();
+const _org = new THREE.Vector3();
+const _w = Array.from({ length: 6 }, () => new THREE.Vector3());
+const LEG_LEN = 0.76; // the avatar's leg capsule, hip at 0.80 down to the sole at 0.04
+function drawBody(actor, rig, mirror, dirLocal, extend, paddleQuat, outPaddle, lift = null, crouch = 0) {
+  const av = actor.avatar;
+  const s = rig.s;
+  const bend = clamp(crouch, 0, 1) * CROUCH_DROP; // in the avatar's own units (before the height scale)
+  actor.drop = bend * s;
+  const org = _org.set(actor.pos.x, actor.pos.y - actor.drop, actor.pos.z);
+  av.group.position.copy(org);
+  for (const leg of av.legs) {
+    leg.scale.y = 1 - bend / LEG_LEN;
+    leg.position.y = 0.42 + bend / 2;
+  }
+  armPose(dirLocal, rig, extend, _pose, lift);
+  const sh = toWorld(rig.shoulder, org, mirror, _w[0]);
+  const el = toWorld(_l.copy(rig.shoulder).add(_pose.elbow), org, mirror, _w[1]);
+  const hd = toWorld(_l.copy(rig.shoulder).add(_pose.hand), org, mirror, _w[2]);
+  placeArm(av.arm, sh, el, hd);
+  av.paddle.position.copy(hd);
+  av.paddle.quaternion.copy(paddleQuat);
+  if (outPaddle) toWorld(_l.copy(rig.shoulder).add(_pose.paddle), org, mirror, outPaddle);
+  // the other arm hangs relaxed with the hand in front of the body
+  _l.set(-rig.shoulder.x, rig.shoulder.y, 0);
+  const osh = toWorld(_l, org, mirror, _w[3]);
+  _l.x -= rig.hand * 0.05 * s;
+  _l.y -= 0.27 * s;
+  _l.z -= 0.07 * s;
+  const oel = toWorld(_l, org, mirror, _w[4]);
+  _l.x += rig.hand * 0.1 * s;
+  _l.y -= 0.04 * s;
+  _l.z -= 0.24 * s;
+  const ohd = toWorld(_l, org, mirror, _w[5]);
+  placeArm(av.off, osh, oel, ohd);
+  return sh;
+}
+
+const playerShoulderW = new THREE.Vector3();
+const _paddleW = new THREE.Vector3();
+const _rel = new THREE.Vector3();
+const _relPrev = new THREE.Vector3();
+const _posVel = new THREE.Vector3();
+const _home = new THREE.Vector3();
+function updatePlayer(dt) {
+  if (phase === 'play') {
+    let target = null;
+    if (ball.state === 'held' && match.server === 'P') target = null; // stay at the serve spot
+    else if (player.plan && player.plan.target) target = player.plan.target;
+    else if (ball.state !== 'held') target = _home.set(player.pos.x * 0.6, 0, STANCES[player.stance].z);
+    steer(player, target, PLAYER_SPEED, PLAYER_ACCEL, dt);
+  }
+
+  const lift = ctrl.source === 'none' ? null : ctrl.lift; // phone tipped back, or the mouse at the top of the screen
+  // paddle pointing down bends your knees (not while calibrating: the sweep measures the arm alone)
+  const crouchTarget = phase === 'setup' ? 0 : crouchFor(Math.asin(clamp(ctrl.dir.y, -1, 1)));
+  ctrl.crouch += (crouchTarget - ctrl.crouch) * (1 - Math.exp(-dt * 8));
+  playerShoulderW.copy(drawBody(player, rigP, false, ctrl.dir, ctrl.extend, ctrl.qPaddle, _paddleW, lift, ctrl.crouch));
+  paddlePrev.copy(paddleNow);
+  paddleNow.copy(_paddleW);
+
+  // Swing speed (m/s at the paddle head). With a phone it comes from the gyroscope, so it is the swing
+  // you actually make: the arm model can move the paddle quickly on screen (tucking it in, raising it
+  // overhead) while you barely move. Mouse, or a phone that reports no rotation rate: the paddle's
+  // movement relative to the body (bending the knees doesn't count).
+  _rel.subVectors(_paddleW, player.pos);
+  _rel.y += player.drop;
+  _posVel.subVectors(_rel, _relPrev).divideScalar(Math.max(dt, 1e-3));
+  _relPrev.copy(_rel);
+  if (_posVel.length() < 60) ctrl.vel.lerp(_posVel, 1 - Math.exp(-dt * 25));
+  const gyroOk = ctrl.source === 'phone' && ctrl.gyroSeen;
+  ctrl.swingSpeed = gyroOk ? ctrl.gyroSpeed * (ctrl.armLen + rigP.reach) * ctrl.gainYaw : ctrl.vel.length();
+  ctrl.swingPeak = Math.max(ctrl.swingSpeed, ctrl.swingPeak * Math.exp(-dt * 7));
+  if (ctrl.swingSpeed >= SWING_MIN) ctrl.swingAt = clock;
+  // fast swings straighten the arm, it relaxes back when you slow down
+  const ext = clamp(ctrl.swingSpeed / 9, 0, 1);
+  ctrl.extend += (ext - ctrl.extend) * (1 - Math.exp(-dt * (ext > ctrl.extend ? 18 : 4)));
+
+  if (ctrl.sweeping) addSweepPoint(paddleNow);
+  reachSphere.position.copy(playerShoulderW);
+  reachSphere.scale.setScalar(rigP.upper + rigP.fore + rigP.reach);
+}
+
+const _cpuHome = new THREE.Vector3();
+const _cpuReach = new THREE.Vector3();
+const _tmpB = new THREE.Vector3();
+function updateCpu(dt) {
+  let target;
+  if (ball.state === 'held' && match.server === 'A') target = null;
+  else if (cpu.plan && cpu.plan.target) target = cpu.plan.target;
+  else target = _cpuHome.set(cpu.pos.x * 0.6 + (ball.x || 0) * 0.15, 0, -5.6);
+  if (target) moveToward(cpu.pos, target, assist.aiSpeed * dt);
+
+  // hit when the ball arrives at the planned contact
+  if (cpu.plan && cpu.plan.contact && !cpu.plan.leave && ball.state === 'live' && rally.lastHitter === 'P' && ball.z < 0) {
+    const reachPoint = toWorld(rigA.shoulder, cpu.pos, true, _cpuReach);
+    _tmpB.set(ball.x, ball.y, ball.z);
+    const dBall = _tmpB.distanceTo(cpu.plan.contact);
+    const canReach = _tmpB.distanceTo(reachPoint) < rigA.upper + rigA.fore + rigA.reach + 0.45;
+    if (dBall < 0.35 && rally.bounces >= 1) {
+      if (canReach && !cpu.plan.whiff) cpuHit();
+      else cpu.plan.leave = true;
+    }
+  }
+}
+
+const _cpuWant = new THREE.Vector3();
+const _cpuLocal = new THREE.Vector3();
+const _cpuQ = new THREE.Quaternion();
+const _cpuSh = new THREE.Vector3();
+function drawCpu(dt) {
+  const sh = toWorld(rigA.shoulder, cpu.pos, true, _cpuSh);
+  _cpuWant.set(-0.35, -0.8, 0.45).normalize();
+  if (ball.state === 'live' && rally.lastHitter === 'P' && ball.z < 0) {
+    _tmpB.set(ball.x, ball.y, ball.z).sub(sh);
+    if (_tmpB.length() < 2.6) _cpuWant.copy(_tmpB).normalize();
+  }
+  if (cpu.swingT > 0) {
+    cpu.swingT -= dt;
+    _cpuWant.set(0.6, 0.35, 0.7).normalize(); // follow-through
+  }
+  cpu.armDir.lerp(_cpuWant, 1 - Math.exp(-dt * 14)).normalize();
+  _cpuLocal.set(-cpu.armDir.x, cpu.armDir.y, -cpu.armDir.z);
+  basisQuat(cpu.armDir, AXIS_Z, _cpuQ);
+  drawBody(cpu, rigA, true, _cpuLocal, cpu.swingT > 0 ? 1 : 0.5, _cpuQ, null);
+}
+
+// where the server holds the ball: a comfortable forehand spot about 0.8 m up
+const _serveL = new THREE.Vector3();
+const _serveW = new THREE.Vector3();
+function servePoint(actor, rig, table, mirror) {
+  const off = reachOffset(table, 'fore', 0.8 - rig.shoulder.y);
+  _serveL.copy(rig.shoulder).add(off);
+  return toWorld(_serveL, actor.pos, mirror, _serveW);
+}
+
+const trailPts = [];
+function updateBallVisuals() {
+  if (ball.state === 'held') {
+    const sp = match.server === 'P' ? servePoint(player, rigP, tableP, false) : servePoint(cpu, rigA, tableA, true);
+    ball.x = sp.x;
+    ball.y = sp.y + Math.sin(clock * 3) * 0.03;
+    ball.z = sp.z;
+  }
+  ballMesh.visible = ball.state !== 'hidden';
+  // online: ballFix eases the drawn ball onto the path the other desktop sent, instead of a jump
+  if (ball.state !== 'live' && ball.state !== 'dead') ballFix.set(0, 0, 0);
+  ballMesh.position.set(ball.x, ball.y, ball.z).add(ballFix);
+  // true size up close, a bit larger far away so it stays readable on a TV
+  const camDist = camera.position.distanceTo(ballMesh.position);
+  ballMesh.scale.setScalar(clamp(1 + ((camDist - 2) / 8) * 0.9, 1, 1.9));
+
+  trailPts.unshift(ballMesh.position.x, ballMesh.position.y, ballMesh.position.z);
+  trailPts.length = TRAIL_N * 3;
+  const arr = trailGeo.attributes.position.array;
+  for (let i = 0; i < TRAIL_N * 3; i++) arr[i] = trailPts[i] ?? trailPts[i % 3];
+  trailGeo.attributes.position.needsUpdate = true;
+  trail.visible = ball.state === 'live';
+
+  const landing = player.plan && player.plan.landing;
+  if (landing && ball.state === 'live' && rally.bounces === 0) {
+    marker.visible = true;
+    marker.position.x = landing.x;
+    marker.position.z = landing.z;
+    marker.material.color.set(landing.out ? 0xff4d4d : 0xffee55);
+  } else marker.visible = false;
+}
+
+// hit guide: where (the ring) and when (the closing ring + countdown) to meet the ball.
+// The rings are drawn on screen at a steady size: in 3D they would fill the view, the spot is
+// only about a metre from your eyes.
+const _cue = new THREE.Vector3();
+const _cueTarget = new THREE.Vector3();
+let guideDom = null;
+let guideClass = 'hidden';
+let guideText = '';
+function showGuide(cls, text, at, sizePx, approachK, approachAlpha) {
+  if (!guideDom) {
+    const root = $('guide');
+    guideDom = { root, cue: root.querySelector('.cue'), approach: root.querySelector('.approach') };
+  }
+  if (cls !== guideClass) guideDom.root.className = cls;
+  guideClass = cls;
+  if (cls === 'hidden') return;
+  if (text !== guideText) guideDom.cue.textContent = text;
+  guideText = text;
+  // follow the spot on screen, kept inside the edges (bottom centre if it is behind you)
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  _cue.copy(at).project(camera);
+  const behind = _cue.z > 1;
+  const x = behind ? w / 2 : clamp(((_cue.x + 1) / 2) * w, 50, w - 50);
+  const y = behind ? h - 60 : clamp(((1 - _cue.y) / 2) * h, 100, h - 50);
+  const st = guideDom.root.style;
+  st.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  st.setProperty('--size', `${Math.round(sizePx)}px`);
+  if (approachK != null) {
+    guideDom.approach.style.transform = `scale(${approachK.toFixed(3)})`;
+    guideDom.approach.style.opacity = approachAlpha.toFixed(2);
+  }
+}
+
+function updateGuide() {
+  const plan = player.plan;
+  const incoming = ball.state === 'live' && rally.lastHitter === 'A';
+  let target = null;
+  let tc = Infinity; // seconds until the ball reaches the target
+  if (guide.on && phase === 'play') {
+    if (ball.state === 'held' && match.server === 'P') target = _cueTarget.set(ball.x, ball.y, ball.z);
+    else if (incoming && plan && plan.contact && clock - plan.at < 0.25) {
+      target = _cueTarget.copy(plan.contact);
+      tc = plan.at - clock;
+    }
+  }
+
+  // the ball glows while it is close enough to hit
+  const glow = guide.on && incoming && ball.z > -0.05 && paddleNow.distanceTo(_cue.set(ball.x, ball.y, ball.z)) <= zone.r;
+  ballMesh.material.emissive.setHex(glow ? 0x8cff1a : 0x3a4a00);
+
+  guideStem.visible = guideFoot.visible = !!target;
+  if (!target) {
+    if (guide.on && phase === 'play' && incoming && plan && plan.out && rally.bounces === 0 && plan.landing) {
+      showGuide('on out', 'OUT · let it go', _cue.set(plan.landing.x, 0.3, plan.landing.z), 60);
+    } else showGuide('hidden');
+    return;
+  }
+  guideStem.position.set(target.x, 0.02, target.z);
+  guideStem.scale.set(1, Math.max(0.01, target.y - 0.02), 1);
+  guideFoot.position.set(target.x, 0.02, target.z);
+
+  const serve = tc === Infinity;
+  const now = Math.abs(tc) <= 0.12;
+  const ready = paddleNow.distanceTo(target) <= zone.r * 0.5; // your paddle is on the spot
+  const approach = !serve && tc > 0 && tc < 1.6;
+  const over = !serve && plan.kind === 'over'; // above your head: paddle up, then smash it
+  let cls = 'on';
+  if (now) cls += ' now';
+  else if (ready) cls += ' ready';
+  if (serve) cls += ' serve';
+  if (over) cls += ' smash';
+  if (!approach) cls += ' noapproach';
+  let text = serve ? 'Swing to serve' : now ? (over ? 'SMASH!' : 'SWING!') : tc > 0 ? `${over ? 'Paddle up · ' : ''}${tc.toFixed(1)}s` : '';
+  // a high ball you could smash from further up the court
+  if (!serve && !now && plan.stepHint && player.stance === 0 && rally.bounces === 0) text = '▲ Step in to smash it';
+  const size = clamp(110 / Math.max(0.3, camera.position.distanceTo(target)), 46, 92); // a little bigger when close
+  showGuide(cls, text, target, size, approach ? 1 + clamp(tc / 1.2, 0, 1) * 1.7 : null, clamp((1.6 - tc) / 0.4, 0, 1));
+}
+
+function setGuide(on) {
+  guide.on = on;
+  localStorage.setItem('pb-guide', on ? 'on' : 'off');
+  banner(on ? 'Hit guide on' : 'Hit guide off', on ? 'The ring shows where to meet the ball, the countdown when' : '', 1200);
+  send({ t: 'guide-state', on });
+}
+
+// hit zone size: Large .. Tiny (see HIT_ZONES)
+function setZone(z) {
+  if (!z) return;
+  zone = z;
+  localStorage.setItem(ZONE_KEY, z.id);
+  const sub = `swing within ${Math.round(z.r * 100)} cm of the ball${z.bodyR ? ', or as it reaches your chest' : ''}`;
+  banner(`Hit zone: ${z.name}`, sub, 1500);
+  send({ t: 'zone-state', zone: z.id });
+}
+function stepZone(dir) {
+  // dir +1 = smaller, -1 = bigger
+  const i = HIT_ZONES.indexOf(zone);
+  setZone(HIT_ZONES[clamp(i + dir, 0, HIT_ZONES.length - 1)]);
+}
+
+// ---------------------------------------------------------------- camera
+const _eye = new THREE.Vector3();
+const _want = new THREE.Vector3();
+const _toBall = new THREE.Vector3();
+const lookDir = new THREE.Vector3(0, -0.24, -1).normalize();
+function updateCamera(dt) {
+  const k = 1 - Math.exp(-dt * 3);
+  const pov = phase !== 'setup' && view.mode === 'pov';
+  player.avatar.head.visible = !pov;
+  player.avatar.cap.visible = !pov;
+  let fov = CHASE_FOV;
+  if (phase === 'setup') {
+    // calibration: look over your own shoulder so you can see the arm and the reach you sweep
+    const sh = playerShoulderW;
+    camera.position.lerp(_want.set(sh.x + 2.2 * ctrl.hand, 2.1, sh.z + 2.6), k);
+    camLook.lerp(_toBall.set(sh.x, sh.y - 0.3, sh.z - 0.4), k);
+    camera.lookAt(camLook);
+  } else if (pov) {
+    // first person: eyes in the player's head, turning toward the ball as it comes in
+    const s = rigP.s;
+    _eye.set(player.pos.x, 1.63 * s - player.drop, player.pos.z - 0.12 * s); // down with you when you bend your knees
+    camera.position.copy(_eye);
+    _want.set(0, -0.24, -1).normalize();
+    // while a ball is on its way, turn partly toward where you will hit it, so the contact spot is in view
+    const plan = player.plan;
+    let framed = false;
+    if (ball.state === 'live' && rally.lastHitter === 'A' && plan && plan.contact && clock - plan.at < 0.3) {
+      _toBall.copy(plan.contact).sub(_eye);
+      const ahead = clamp((-_toBall.z + 0.1) / 0.4, 0, 1); // only once it is in front of you (you may still be running there)
+      if (ahead > 0) {
+        _want.lerp(_toBall.normalize(), 0.5 * ahead).normalize();
+        framed = true;
+      }
+    }
+    let w = 0;
+    if (ball.state === 'held' && match.server === 'P') w = 0.45;
+    else if (ball.state === 'live' && rally.lastHitter === 'A') {
+      const d = _toBall.set(ball.x, ball.y, ball.z).distanceTo(_eye);
+      w = (framed ? 0.5 : 0.7) * clamp((8 - d) / 6, 0, 1); // keep the contact spot in view as the ball comes
+    }
+    if (w > 0) {
+      _toBall.set(ball.x, ball.y, ball.z).sub(_eye).normalize();
+      _want.lerp(_toBall, w).normalize();
+    }
+    // paddle raised above your head: look up at it
+    const upW = smooth01((paddleNow.y - _eye.y) / 0.5) * 0.7;
+    if (upW > 0) {
+      _toBall.copy(paddleNow).sub(_eye).normalize();
+      _want.lerp(_toBall, upW).normalize();
+    }
+    const yaw = clamp(Math.atan2(_want.x, -_want.z), -55 * D2R, 55 * D2R);
+    const pitch = clamp(Math.asin(clamp(_want.y, -1, 1)), -60 * D2R, 40 * D2R);
+    dirFromYawPitch(yaw, pitch, _want);
+    lookDir.lerp(_want, 1 - Math.exp(-dt * 8)).normalize();
+    camLook.copy(_eye).add(lookDir);
+    camera.lookAt(camLook);
+    fov = POV_FOV;
+  } else {
+    // chase view from behind, kept inside the fence
+    const z = Math.min(Math.max(player.pos.z, 4) + 4.6, FENCE_Z - 0.8);
+    camera.position.lerp(_want.set(player.pos.x * 0.35, 2.9, z), k);
+    camLook.lerp(_toBall.set(player.pos.x * 0.15, 0.3, -2.2), k);
+    camera.lookAt(camLook);
+  }
+  if (fx.shake > 0) {
+    // a smash shakes the view for a moment
+    fx.shake = Math.max(0, fx.shake - dt);
+    const a = fx.shake * 0.09;
+    camera.position.x += (Math.random() - 0.5) * a;
+    camera.position.y += (Math.random() - 0.5) * a;
+  }
+  if (Math.abs(camera.fov - fov) > 0.05) {
+    camera.fov += (fov - camera.fov) * (1 - Math.exp(-dt * 6));
+    camera.updateProjectionMatrix();
+  }
+}
+
+// ---------------------------------------------------------------- HUD
+const $ = (id) => document.getElementById(id);
+const show = (id) => $(id).classList.remove('hidden');
+const hide = (id) => $(id).classList.add('hidden');
+let bannerTimer = null;
+function banner(text, sub = '', ms = 1500) {
+  const el = $('banner');
+  el.innerHTML = `${text}${sub ? `<small>${sub}</small>` : ''}`;
+  el.classList.add('show');
+  clearTimeout(bannerTimer);
+  if (ms > 0) bannerTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+function clearBanner() {
+  clearTimeout(bannerTimer);
+  $('banner').classList.remove('show');
+}
+function updateScore() {
+  $('youScore').textContent = match.you;
+  $('cpuScore').textContent = match.cpu;
+  $('oppName').textContent = oppName();
+  $('youServe').classList.toggle('on', match.server === 'P');
+  $('cpuServe').classList.toggle('on', match.server === 'A');
+}
+// where you are on the court (bottom of the screen), and a short note above it
+function showCourt() {
+  for (const el of document.querySelectorAll('#court [data-n]')) el.classList.toggle('on', Number(el.dataset.n) === player.stance);
+}
+let toastTimer = null;
+function toast(text, ms = 1100) {
+  const el = $('toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+function setSetup(title, text, pct) {
+  $('setupTitle').textContent = title;
+  $('setupText').innerHTML = text;
+  if (pct == null) hide('setupBarWrap');
+  else {
+    show('setupBarWrap');
+    $('setupBar').style.width = `${Math.round(pct * 100)}%`;
+  }
+}
+let lastHitSpeed = 0;
+let lastHitSmash = false;
+function updateStatus() {
+  const ctrlEl = $('stCtrl');
+  if (ctrl.source === 'phone') ctrlEl.innerHTML = '<span class="pill ok"></span>Phone paddle';
+  else if (ctrl.source === 'mouse') ctrlEl.innerHTML = '<span class="pill ok"></span>Mouse';
+  else ctrlEl.innerHTML = '<span class="pill"></span>Waiting for phone';
+  $('stArm').textContent = `${Math.round(ctrl.armLen * 100)} cm${ctrl.armSource === 'measured' ? ' · measured' : ''}`;
+  $('stAssist').textContent = assist.name;
+  $('stZone').textContent = zone.name;
+  $('stGuide').textContent = guide.on ? 'On' : 'Off';
+  $('stSwing').textContent = `${Math.round(ctrl.swingPeak * 3.6)} km/h${lastHitSpeed ? ` · last ${Math.round(lastHitSpeed * 3.6)}${lastHitSmash ? ' smash' : ''}` : ''}`;
+  $('stCourt').textContent = STANCES[player.stance].name;
+  let online = 'Off';
+  let ping = '';
+  if (net.state === 'hosting') online = `Hosting · ${net.hostId}`;
+  else if (vsPeer()) {
+    ping = performance.now() - net.lastHeard > 3000 ? 'not responding' : `${Math.round(net.rtt * 1000)} ms`;
+    online = `vs ${net.peerName} · ${ping}`;
+  }
+  $('stNet').textContent = online;
+  $('netPing').textContent = ping ? `· ${ping}` : '';
+  if (net.msg && performance.now() > net.msgUntil) setNetMsg('');
+  if (!net.msg) $('netMsg').textContent = onlineHint();
+}
+setInterval(updateStatus, 200);
+
+// ---------------------------------------------------------------- sound
+let actx = null;
+function unlockAudio() {
+  try {
+    actx = actx || new AudioContext();
+    actx.resume();
+  } catch {}
+}
+window.addEventListener('pointerdown', unlockAudio);
+window.addEventListener('keydown', unlockAudio);
+function sfx(freq, dur, type = 'triangle', vol = 0.2) {
+  if (!actx || actx.state !== 'running') return;
+  const o = actx.createOscillator();
+  const g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, actx.currentTime);
+  o.frequency.exponentialRampToValueAtTime(freq * 0.5, actx.currentTime + dur);
+  g.gain.setValueAtTime(vol, actx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
+  o.connect(g).connect(actx.destination);
+  o.start();
+  o.stop(actx.currentTime + dur);
+}
+function sfxWin(won) {
+  (won ? [523, 659, 784, 1046] : [392, 330, 262]).forEach((f, i) => setTimeout(() => sfx(f, 0.25, 'triangle', 0.2), i * 140));
+}
+
+// ---------------------------------------------------------------- networking
+let ws = null;
+function send(msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  // the origin lets the server hand out phone and share links for the address this page was opened on
+  ws.onopen = () => send({ t: 'host', origin: location.origin });
+  ws.onclose = () => {
+    $('phoneUrl').textContent = 'Lost connection to the server, retrying…';
+    if (ctrl.source === 'phone') ctrl.source = 'none';
+    if (net.state !== 'off') endOnline('Lost the connection to the server');
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    onMessage(m);
+  };
+}
+
+function onMessage(m) {
+  switch (m.t) {
+    case 'room':
+      $('roomCode').textContent = m.code;
+      $('phoneUrl').textContent = m.phoneUrl;
+      $('qr').innerHTML = m.qrSvg;
+      net.shareUrl = typeof m.shareUrl === 'string' ? m.shareUrl : '';
+      renderOnline();
+      break;
+    // online matches
+    case 'mp-list':
+      net.list = (Array.isArray(m.list) ? m.list : [])
+        .filter((x) => x && typeof x.id === 'string' && /^[A-Z0-9]{5}$/.test(x.id))
+        .slice(0, 50)
+        .map((x) => ({ id: x.id, name: cleanName(x.name) || 'Player' }));
+      renderOnline();
+      break;
+    case 'mp-hosting':
+      net.state = 'hosting';
+      net.hostId = String(m.id || '').slice(0, 8);
+      net.msg = '';
+      renderOnline();
+      break;
+    case 'mp-paired':
+      onPaired(m.role, m.name);
+      break;
+    case 'mp-left':
+      if (vsPeer()) endOnline(`${net.peerName} left the match`);
+      break;
+    case 'mp-error':
+      setNetMsg(String(m.message || 'Something went wrong.').slice(0, 120));
+      break;
+    case 'peer':
+      onPeer(m.d);
+      break;
+    case 'phone-connected':
+      ctrl.source = 'phone';
+      ctrl.hasOrientation = false;
+      ctrl.gyroSeen = false;
+      hide('lobby');
+      clearBanner();
+      send({ t: 'guide-state', on: guide.on });
+      send({ t: 'zone-state', zone: zone.id });
+      send({ t: 'stance', n: player.stance });
+      if (phase !== 'play') {
+        phase = 'setup';
+        ball.state = 'hidden';
+        show('setup');
+        setSetup('Phone connected', 'Enter your height and paddle hand on your phone.', null);
+      } else banner('Phone reconnected', 'Paddle off? Recenter: ⚙ at the top right of your phone', 2000);
+      break;
+    case 'phone-disconnected':
+      if (ctrl.source === 'phone') {
+        ctrl.source = 'none';
+        ctrl.sweeping = false;
+        banner('Phone disconnected', 'Scan the code again to keep playing', 0);
+        show('lobby');
+      }
+      break;
+    case 'o': // orientation stream
+      deviceQuat(m.a || 0, m.b || 0, m.g || 0, ctrl.qRaw);
+      ctrl.gyroSpeed = (m.w || 0) * D2R;
+      if (m.w > 120) ctrl.gyroSeen = true; // deg/s: any brisk move shows the rotation rate is real
+      if (!ctrl.hasOrientation) {
+        ctrl.hasOrientation = true;
+        ctrl.qSmooth.copy(ctrl.yawFix).multiply(ctrl.qRaw);
+      }
+      break;
+    case 'setup':
+      ctrl.hand = m.hand === 'L' ? -1 : 1;
+      if (m.heightCm) setPlayerHeight(m.heightCm);
+      else rebuildPlayerRig();
+      if (phase === 'setup') setSetup('Point at the screen', 'Hold the phone like a paddle handle, arm straight, top of the phone pointing at this screen, then tap <b>Center</b>.', null);
+      break;
+    case 'center':
+      calibrateCenter();
+      if (phase === 'setup') {
+        reachSphere.visible = true;
+        setSetup('Centered', 'Next: the 360° reach sweep. Tap <b>Start sweep</b> on your phone.', null);
+      } else banner('Recentered', '', 700);
+      break;
+    case 'sweep':
+      if (m.on) {
+        reachSphere.visible = true;
+        startSweep();
+        setSetup('Swing your arm in big circles', 'Arm straight: high, low, out to the side and across your body.', 0);
+      } else finishSweep();
+      break;
+    case 'arm':
+      if (Number.isFinite(m.r) && Number.isFinite(m.n)) ctrl.armMeasure = { r: m.r, n: m.n };
+      break;
+    case 'ready':
+      reachSphere.visible = false;
+      sweepGeo.setDrawRange(0, 0);
+      // online, Play after a recalibration mid-match keeps the match going
+      if (vsPeer() ? !net.sentReady || match.over : phase !== 'play' || match.over) newMatch();
+      break;
+    case 'restart':
+      newMatch();
+      break;
+    case 'guide': // toggle from the phone
+      setGuide(m.on == null ? !guide.on : !!m.on);
+      break;
+    case 'zone': // hit zone size picked on the phone
+      setZone(HIT_ZONES.find((z) => z.id === m.zone));
+      break;
+    case 'step': // a step the phone felt (d: +1 toward the screen, -1 back), or its buttons
+      if (Number.isInteger(m.to)) stepCourt(0, m.to);
+      else stepCourt(num(m.d));
+      break;
+    case 'ping':
+      send({ t: 'pong', id: m.id });
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- online match
+// Getting going: each desktop says 'ready' once its paddle is (Play tapped on the phone, or M for the
+// mouse), and the host starts the match when both are. Rematches: the host starts one, the guest asks
+// with 'again'. In a rally: 'st' carries your pose (~30 a second), 'hit' the ball as it leaves your
+// paddle, 'pt' the call on a ball that came to you, with the new score.
+const REASONS = ['Into the net', 'Fault', 'Out!', 'Missed it', 'Winner!'];
+const r3 = (v) => Math.round(v * 1000) / 1000;
+const netUi = { open: false }; // the online panel during play (O); while the lobby shows it is always there
+// their avatar as drawn (eased toward the latest pose they sent)
+const remPose = { dir: new THREE.Vector3(0.35, -0.8, -0.45).normalize(), q: new THREE.Quaternion(), ext: 0.5, lift: null, crouch: 0 };
+const _fixFrom = new THREE.Vector3();
+const _remDir = new THREE.Vector3();
+const _remQ = new THREE.Quaternion();
+
+// R, New match on the phone, a hard swing after match point, or Play on the phone
+function newMatch() {
+  if (!vsPeer()) {
+    startMatch();
+    return;
+  }
+  if (!net.sentReady || phase !== 'play') {
+    waitForPeer();
+    return;
+  }
+  if (net.role === 'host') {
+    if (net.peerReady) startOnline();
+  } else if (performance.now() - net.againAt > 2000) {
+    net.againAt = performance.now();
+    peerSend({ k: 'again' });
+    banner('New match', `Asking ${esc(net.peerName)}…`, 1500);
+  }
+}
+
+// our paddle is ready: wait at 0-0 until theirs is too
+function waitForPeer() {
+  phase = 'play';
+  hide('setup');
+  if (ctrl.source !== 'none') hide('lobby');
+  show('score');
+  show('court');
+  Object.assign(match, { you: 0, cpu: 0, server: net.role === 'guest' ? 'A' : 'P', over: false });
+  Object.assign(rally, { lastHitter: null, bounces: 0, hits: 0, smash: false });
+  ball.state = 'hidden';
+  nextServeAt = cpuServeAt = Infinity;
+  player.plan = cpu.plan = null;
+  marker.visible = false;
+  net.live = false;
+  net.pendingCall = null;
+  net.sentReady = true;
+  updateScore();
+  peerSend({ k: 'ready' });
+  if (net.role === 'host' && net.peerReady) startOnline();
+  else {
+    banner(`Waiting for ${esc(net.peerName)}`, 'The match starts when both paddles are ready', 0);
+    sendScore(`Waiting for ${net.peerName}`);
+  }
+  renderOnline();
+}
+
+// host: both paddles are ready
+function startOnline() {
+  net.matchNo++;
+  net.live = true;
+  peerSend({ k: 'start', g: net.matchNo });
+  startMatch();
+}
+
+function onPaired(role, name) {
+  Object.assign(net, {
+    state: 'paired',
+    role: role === 'guest' ? 'guest' : 'host',
+    hostId: null,
+    peerName: cleanName(name) || 'Player',
+    sentReady: false,
+    peerReady: false,
+    live: false,
+    matchNo: 0,
+    remote: null,
+    pendingCall: null,
+    lastHeard: performance.now(),
+    msg: '',
+  });
+  // their avatar starts from where the CPU's was
+  remPose.dir.set(-cpu.armDir.x, cpu.armDir.y, -cpu.armDir.z);
+  remPose.q.copy(cpu.avatar.paddle.quaternion);
+  Object.assign(remPose, { ext: 0.5, lift: null, crouch: 0 });
+  peerSend(helloMsg());
+  peerSend({ k: 'ping', t: performance.now() });
+  sfx(660, 0.15, 'triangle', 0.2);
+  netUi.open = false;
+  if (phase === 'play') waitForPeer();
+  else banner(`Matched with ${esc(net.peerName)}`, ctrl.source === 'none' ? 'Connect your paddle to start' : 'Finish calibrating, then tap Play', 2600);
+  updateScore();
+  renderOnline();
+}
+
+// The match is over: they left, we left, or the server connection dropped. Back to the CPU.
+function endOnline(text = '') {
+  const wasPaired = vsPeer();
+  Object.assign(net, { state: 'off', role: null, hostId: null, sentReady: false, peerReady: false, live: false, remote: null, pendingCall: null });
+  setNetMsg(text);
+  if (wasPaired) {
+    rigA = makeRig(1.75, 1, 0.7, CPU_PADDLE_SCALE);
+    tableA = buildReachTable(rigA);
+    cpu.avatar.scale = 1;
+    cpu.avatar.group.scale.setScalar(1);
+    ballFix.set(0, 0, 0);
+    if (phase === 'play') {
+      startMatch();
+      banner(esc(text), 'Now playing the CPU', 2600);
+    }
+  }
+  updateScore();
+  renderOnline();
+}
+
+function onPeer(d) {
+  if (!vsPeer() || !d || typeof d !== 'object') return;
+  net.lastHeard = performance.now();
+  switch (d.k) {
+    case 'hello':
+      peerHello(d);
+      break;
+    case 'st':
+      peerState(d);
+      break;
+    case 'ready':
+      net.peerReady = true;
+      if (net.role === 'host' && net.sentReady && !net.live && phase === 'play') startOnline();
+      renderOnline();
+      break;
+    case 'start': // to the guest: the host started a match
+      if (net.role !== 'guest') break;
+      net.matchNo = Math.max(0, Math.round(num(d.g)));
+      net.live = true;
+      net.peerReady = true;
+      startMatch();
+      break;
+    case 'again': // to the host: the guest wants a new match
+      net.peerReady = true;
+      if (net.role === 'host' && net.sentReady && phase === 'play') startOnline();
+      break;
+    case 'hit':
+      peerHit(d);
+      break;
+    case 'pt':
+      peerPoint(d);
+      break;
+    case 'ping':
+      peerSend({ k: 'pong', t: num(d.t) });
+      break;
+    case 'pong': {
+      const rtt = (performance.now() - num(d.t)) / 1000;
+      if (rtt >= 0 && rtt < 5) net.rtt = net.rtt * 0.7 + rtt * 0.3;
+      break;
+    }
+  }
+}
+
+// their name, height and hand, for drawing them
+function peerHello(d) {
+  net.peerName = cleanName(d.name) || net.peerName || 'Player';
+  const h = clamp(num(d.h) || 1.75, 1.1, 2.2);
+  const arm = clamp(num(d.arm) || heightArm(h), 0.4, 1.1);
+  rigA = makeRig(h, d.hand === -1 ? -1 : 1, arm, CPU_PADDLE_SCALE);
+  tableA = buildReachTable(rigA);
+  cpu.avatar.scale = h / 1.75;
+  cpu.avatar.group.scale.setScalar(cpu.avatar.scale);
+  updateScore();
+  renderOnline();
+}
+
+// their pose, turned half round into our frame
+function peerState(d) {
+  if (!Array.isArray(d.p) || !Array.isArray(d.d) || !Array.isArray(d.q)) return;
+  const r = net.remote || (net.remote = { pos: new THREE.Vector3(), dir: remPose.dir.clone(), q: remPose.q.clone(), ext: 0.5, lift: null, crouch: 0 });
+  r.pos.set(clamp(-num(d.p[0]), -12, 12), 0, clamp(-num(d.p[1]), -16, 16));
+  // the paddle direction is in their body's frame (their body faces -Z in their world): use it as is
+  _remDir.set(num(d.d[0]), num(d.d[1]), num(d.d[2]));
+  if (_remDir.lengthSq() > 0.25) r.dir.copy(_remDir.normalize());
+  _remQ.set(num(d.q[0]), num(d.q[1]), num(d.q[2]), num(d.q[3]));
+  if (_remQ.lengthSq() > 0.25) r.q.copy(_remQ.normalize()).premultiply(Q_HALF_TURN);
+  r.ext = clamp(num(d.e), 0, 1);
+  r.lift = d.l == null ? null : clamp(num(d.l), 0, 1);
+  r.crouch = clamp(num(d.c), 0, 1);
+}
+
+function drawRemote(dt) {
+  const r = net.remote;
+  if (r) {
+    const k = 1 - Math.exp(-dt * 18);
+    cpu.pos.lerp(r.pos, k);
+    remPose.dir.lerp(r.dir, k).normalize();
+    remPose.q.slerp(r.q, k);
+    remPose.ext += (r.ext - remPose.ext) * k;
+    remPose.lift = r.lift == null ? null : remPose.lift == null ? r.lift : remPose.lift + (r.lift - remPose.lift) * k;
+    remPose.crouch += (r.crouch - remPose.crouch) * k;
+  }
+  drawBody(cpu, rigA, true, remPose.dir, remPose.ext, remPose.q, null, remPose.lift, remPose.crouch);
+}
+
+// They hit the ball: take it from them, caught up for the time the message took to get here.
+function peerHit(d) {
+  if (!net.live || match.over || d.g !== net.matchNo || d.n !== rallyId()) return;
+  if (!Array.isArray(d.b) || d.b.length !== 6 || ball.state === 'hidden') return;
+  const b = d.b.map(num);
+  _fixFrom.copy(ballMesh.position); // where the ball is drawn now
+  Object.assign(ball, {
+    x: clamp(-b[0], -12, 12),
+    y: clamp(b[1], BALL_R, 20),
+    z: clamp(-b[2], -20, 20),
+    vx: clamp(-b[3], -40, 40),
+    vy: clamp(b[4], -40, 40),
+    vz: clamp(-b[5], -40, 40),
+    state: 'live',
+  });
+  rally.lastHitter = 'A';
+  rally.bounces = 0;
+  rally.hits++;
+  rally.smash = d.s === 1;
+  net.pendingCall = null;
+  player.plan = null;
+  if (rally.smash) smashFx('SMASH!', esc(net.peerName));
+  else {
+    trail.material.color.setHex(TRAIL_COLOR);
+    sfx(440, 0.07, 'square', 0.18);
+  }
+  const steps = Math.round(clamp(net.rtt / 2, 0, 0.15) / DT);
+  for (let i = 0; i < steps && ball.state === 'live'; i++) {
+    stepBall(ball, DT, _stepEv);
+    rules(_stepEv);
+  }
+  ballFix.copy(_fixFrom).sub(_tmpB.set(ball.x, ball.y, ball.z));
+  if (ballFix.length() > 3) ballFix.set(0, 0, 0);
+  if (ball.state === 'live') planPlayer();
+}
+
+// their call on a ball that went to them, with the score (theirs first)
+function peerPoint(d) {
+  if (!net.live || d.g !== net.matchNo || !Array.isArray(d.sc)) return;
+  const theirs = clamp(Math.round(num(d.sc[0])), 0, 99);
+  const ours = clamp(Math.round(num(d.sc[1])), 0, 99);
+  if (ours + theirs <= match.you + match.cpu) return; // already counted
+  let reason = REASONS.includes(d.r) ? d.r : 'Point';
+  if (reason === 'Missed it') reason = 'Winner!'; // said from their side of the net
+  else if (reason === 'Winner!') reason = 'Missed it';
+  awardPoint(d.w === 'P' ? 'A' : 'P', reason, [ours, theirs]);
+}
+
+// every frame while paired: our pose ~30 times a second, and our own call on our own shot if theirs
+// never came
+function netTick(nowMs) {
+  if (nowMs - net.lastSent >= 33) {
+    net.lastSent = nowMs;
+    const q = ctrl.qPaddle;
+    peerSend({
+      k: 'st',
+      p: [r3(player.pos.x), r3(player.pos.z)],
+      d: [r3(ctrl.dir.x), r3(ctrl.dir.y), r3(ctrl.dir.z)],
+      e: r3(ctrl.extend),
+      l: ctrl.source === 'none' ? null : r3(ctrl.lift),
+      q: [r3(q.x), r3(q.y), r3(q.z), r3(q.w)],
+      c: r3(ctrl.crouch),
+    });
+  }
+  const pc = net.pendingCall;
+  if (pc && clock - pc.at > 1.5) {
+    net.pendingCall = null;
+    if (net.live && pc.n === rallyId() && ball.state === 'live') {
+      awardPoint(pc.winner, pc.reason);
+      peerSend({ k: 'pt', w: pc.winner, r: pc.reason, sc: [match.you, match.cpu], g: net.matchNo });
+    }
+  }
+}
+setInterval(() => {
+  if (vsPeer()) peerSend({ k: 'ping', t: performance.now() });
+}, 2000);
+
+// ---- the online panel
+function setNetMsg(text) {
+  net.msg = text || '';
+  net.msgUntil = performance.now() + 10000;
+  renderOnline();
+}
+function onlineHint() {
+  if (net.state === 'hosting') return 'Waiting for someone to join: your name is in their list, or they can type the code.';
+  if (!vsPeer()) return '';
+  if (net.live) return match.over ? 'Rematch: R, New match on the phone, or a hard swing.' : 'First to 11, win by 2.';
+  if (!net.sentReady) return ctrl.source === 'none' ? 'Connect your paddle (scan the QR code), or press M to use the mouse.' : 'Finish calibrating, then tap Play on your phone.';
+  return `Waiting for ${net.peerName} to get their paddle ready…`;
+}
+function renderOnline() {
+  const el = $('online');
+  const atLobby = !$('lobby').classList.contains('hidden');
+  el.classList.toggle('docked', atLobby);
+  el.classList.toggle('hidden', !atLobby && !netUi.open);
+  $('netIdle').classList.toggle('hidden', net.state !== 'off');
+  $('netHosting').classList.toggle('hidden', net.state !== 'hosting');
+  $('netPaired').classList.toggle('hidden', net.state !== 'paired');
+  $('netListWrap').classList.toggle('hidden', net.state === 'paired');
+  $('netHostId').textContent = net.hostId || '';
+  $('netPeer').textContent = net.peerName;
+  $('netShare').textContent = net.shareUrl || '…';
+  $('netMsg').textContent = net.msg || onlineHint();
+  $('netMsg').classList.toggle('err', !!net.msg);
+  const list = net.list.filter((x) => x.id !== net.hostId);
+  $('netList').innerHTML = list.length
+    ? list.map((x) => `<li><span>${esc(x.name)}</span><button data-join="${x.id}">Join</button></li>`).join('')
+    : '<li class="none">No open matches yet. Host one, or ask a friend to.</li>';
+}
+function joinMatch(id) {
+  const code = String(id || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+  if (code.length !== 5) {
+    setNetMsg('A match code is 5 letters and numbers.');
+    return;
+  }
+  net.msg = '';
+  send({ t: 'mp-join', id: code, name: net.name });
+}
+{
+  const nameEl = $('netName');
+  nameEl.value = net.name;
+  nameEl.addEventListener('change', () => {
+    net.name = cleanName(nameEl.value) || net.name;
+    nameEl.value = net.name;
+    localStorage.setItem('pb-name', net.name);
+    if (net.state === 'hosting') send({ t: 'mp-name', name: net.name });
+    if (vsPeer()) peerSend(helloMsg());
+  });
+  $('netHost').addEventListener('click', () => {
+    net.msg = '';
+    send({ t: 'mp-host', name: net.name });
+  });
+  $('netJoin').addEventListener('click', () => joinMatch($('netCode').value));
+  $('netCode').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') joinMatch($('netCode').value);
+  });
+  $('netCancel').addEventListener('click', () => {
+    send({ t: 'mp-leave' });
+    endOnline();
+  });
+  $('netLeave').addEventListener('click', () => {
+    send({ t: 'mp-leave' });
+    endOnline('You left the match');
+  });
+  $('netClose').addEventListener('click', () => {
+    netUi.open = false;
+    renderOnline();
+  });
+  $('netList').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-join]');
+    if (b) joinMatch(b.dataset.join);
+  });
+  // under the lobby card while the lobby shows, at the side (O) during a match
+  new MutationObserver(renderOnline).observe($('lobby'), { attributes: true, attributeFilter: ['class'] });
+  renderOnline();
+}
+
+// ---------------------------------------------------------------- keyboard
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement) {
+    if (e.key === 'Enter' || e.key === 'Escape') e.target.blur(); // a name or code typed: keys aren't game keys
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (ASSIST[k]) {
+    assist = ASSIST[k];
+    banner(`CPU: ${assist.name}`, '', 800);
+  } else if (k === 'h') {
+    setZone(HIT_ZONES[(HIT_ZONES.indexOf(zone) + 1) % HIT_ZONES.length]); // cycle: smaller, then back to Large
+  } else if (k === '-' || k === '_') {
+    stepZone(1);
+  } else if (k === '=' || k === '+') {
+    stepZone(-1);
+  } else if (k === 'v') {
+    view.mode = view.mode === 'pov' ? 'chase' : 'pov';
+    banner(view.mode === 'pov' ? 'First-person view' : 'Chase view', '', 800);
+  } else if (k === 'm') {
+    if (ctrl.source !== 'phone' && !(vsPeer() && net.sentReady)) {
+      ctrl.source = 'mouse';
+      hide('lobby');
+      newMatch();
+      if (!vsPeer()) banner('Mouse mode', 'Move the mouse quickly through the ball to swing', 1800);
+    }
+  } else if (k === 'r') {
+    if (ctrl.source !== 'none') newMatch();
+  } else if (k === 'g') {
+    setGuide(!guide.on);
+  } else if (k === 'w' || k === 'arrowup') {
+    stepCourt(1);
+  } else if (k === 's' || k === 'arrowdown') {
+    stepCourt(-1);
+  } else if (k === 'o') {
+    netUi.open = !netUi.open;
+    renderOnline();
+  } else if (k === 'escape' && netUi.open) {
+    netUi.open = false;
+    renderOnline();
+  }
+});
+
+// mouse wheel, playing with the mouse: up = a step in, down = a step back
+let wheelAt = 0;
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if (ctrl.source !== 'mouse' || phase !== 'play' || (e.target instanceof Element && e.target.closest('#online'))) return;
+    const now = performance.now();
+    if (now - wheelAt < 300 || Math.abs(e.deltaY) < 1) return;
+    wheelAt = now;
+    stepCourt(-Math.sign(e.deltaY));
+  },
+  { passive: true }
+);
+
+// ---------------------------------------------------------------- main loop
+let last = performance.now();
+let acc = 0;
+const _b0 = new THREE.Vector3();
+const _b1 = new THREE.Vector3();
+const _p0 = new THREE.Vector3();
+const _p1 = new THREE.Vector3();
+const _stepEv = { bounce: false, cross: false, fence: false };
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  clock += dt;
+  hitCooldown = Math.max(0, hitCooldown - dt);
+
+  updateControl(dt);
+  updatePlayer(dt);
+
+  if (phase === 'play') {
+    if (clock >= cpuServeAt) cpuServe();
+    if (clock >= nextServeAt && !match.over) setupServe();
+    if (match.over && clock - match.overAt > 2.5 && ctrl.swingPeak > 9) newMatch();
+
+    acc += dt;
+    const n = Math.floor(acc / DT);
+    acc -= n * DT;
+    for (let k = 1; k <= n; k++) {
+      _p0.lerpVectors(paddlePrev, paddleNow, (k - 1) / n);
+      _p1.lerpVectors(paddlePrev, paddleNow, k / n);
+      _b0.set(ball.x, ball.y, ball.z);
+      if (ball.state === 'live' || ball.state === 'dead') {
+        stepBall(ball, DT, _stepEv);
+        if (_stepEv.bounce && Math.abs(ball.vy) > 0.5) sfx(260, 0.05, 'sine', 0.12);
+        if (ball.state === 'live') rules(_stepEv);
+      }
+      _b1.set(ball.x, ball.y, ball.z);
+      tryPlayerHit(_b0, _b1, _p0, _p1);
+      if (!vsPeer()) updateCpu(DT);
+    }
+  }
+
+  if (vsPeer()) {
+    drawRemote(dt);
+    netTick(now);
+  } else drawCpu(dt);
+  ballFix.multiplyScalar(Math.exp(-dt * 10));
+  updateBallVisuals();
+  updateCamera(dt);
+  updateGuide();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- start
+rigA = makeRig(1.75, 1, 0.7, CPU_PADDLE_SCALE);
+tableA = buildReachTable(rigA);
+setPlayerHeight(172);
+updateControl(0);
+updatePlayer(0.016);
+connect();
+requestAnimationFrame(frame);
+
+// handle for debugging from the console
+window.__game = {
+  ctrl,
+  ball,
+  rally,
+  match,
+  player,
+  cpu,
+  view,
+  onMessage,
+  get phase() {
+    return phase;
+  },
+  get rig() {
+    return rigP;
+  },
+  get rigA() {
+    return rigA;
+  },
+  planCpu,
+  planPlayer,
+  predict,
+  armPose: (d, lift = null) => armPose(d, rigP, ctrl.extend, { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 }, lift),
+  setAssist: (n) => (assist = ASSIST[n]),
+  get assist() {
+    return assist;
+  },
+  get zone() {
+    return zone;
+  },
+  setZone: (id) => setZone(HIT_ZONES.find((z) => z.id === id)),
+  guide,
+  setGuide,
+  paddleNow,
+  camera,
+  get clock() {
+    return clock;
+  },
+  net,
+  onPeer,
+  newMatch,
+  remPose,
+  get tableP() {
+    return tableP;
+  },
+  crouchFor,
+  STANCES,
+  setStance,
+  stepCourt,
+  airContacts,
+  solveSmash,
+  solveLob,
+  fx,
+  cpuHit,
+};
