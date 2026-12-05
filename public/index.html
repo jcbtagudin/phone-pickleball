@@ -135,7 +135,10 @@
     #online .olMsg { margin-top: 10px; min-height: 18px; font-size: 13px; opacity: 0.85; line-height: 1.4; }
     #online .olMsg.err { color: var(--warn); opacity: 1; }
     #online .olShare { margin-top: 6px; font-size: 12px; opacity: 0.65; line-height: 1.5; }
-    #online .olShare span { font-family: ui-monospace, Consolas, monospace; user-select: all; }
+    #online .olShare #netShare { font-family: ui-monospace, Consolas, monospace; user-select: all; word-break: break-all; }
+    #online .olShare.hosting { opacity: 1; font-size: 13px; }
+    #online .olShare.hosting #netShareK { color: var(--accent); font-weight: 700; }
+    #online button.olCopy { padding: 2px 10px; font-size: 12px; margin-left: 4px; }
     #online .olList .k { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.6; margin: 10px 0 4px; }
     #netList { list-style: none; margin: 0; padding: 0; max-height: 128px; overflow-y: auto; }
     #netList li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid rgba(255,255,255,0.08); }
@@ -198,11 +201,12 @@
         <h1>Phone <span>Pickleball</span></h1>
         <p class="lead">Your phone is the paddle. This screen is the court.</p>
         <ol>
-          <li>Join the same Wi-Fi as this computer.</li>
+          <li class="lanOnly">Join the same Wi-Fi as this computer.</li>
           <li>Scan the QR code with your phone camera.</li>
-          <li>If you see a security warning, tap <b>Advanced → Proceed</b> (it's this computer's own certificate).</li>
+          <li class="lanOnly">If you see a security warning, tap <b>Advanced → Proceed</b> (it's this computer's own certificate).</li>
           <li>Follow the calibration on your phone.</li>
         </ol>
+        <p class="note webOnly">Quickest with your phone on the same Wi-Fi as this screen: the paddle then talks to it directly.</p>
         <div class="code">Game code <b id="roomCode">····</b></div>
         <div class="url" id="phoneUrl">Connecting to server…</div>
         <div class="alt">No phone handy? Press <kbd>M</kbd> to try it with the mouse.</div>
@@ -235,7 +239,7 @@
           <button class="ghost" id="netLeave">Leave match</button>
         </div>
         <div class="olMsg" id="netMsg"></div>
-        <div class="olShare">Other desktops open the game at <span id="netShare">…</span></div>
+        <div class="olShare"><span id="netShareK">Other desktops open the game at</span> <span id="netShare">…</span> <button class="ghost olCopy" id="netCopy">Copy</button></div>
       </div>
       <div class="olList" id="netListWrap">
         <div class="k">Open matches</div>

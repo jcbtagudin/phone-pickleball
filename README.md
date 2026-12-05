@@ -2,7 +2,35 @@
 
 The monitor runs the court. Your phone is the paddle.
 
-## Run it
+**Play it: https://pickleball.johntagudin.com**
+
+## Play on the website
+
+1. On a computer (or a smart TV's browser), open the site and press **Play**.
+2. Scan the QR code on the screen with your phone. No app, no sign-up, no certificate warning, and any network works. With the phone on the **same Wi-Fi** as the screen, the paddle talks to the screen directly, which is quickest.
+3. Calibrate on the phone: height and hand, then **Center**, then the **360° sweep**.
+4. Tap **Play**.
+
+While you play, the phone shows only the court: swipe up to move up, swipe down to move back, and the Net / Mid / Baseline ladder shows where you are. Everything else is behind the small **⚙** at the top right: Recenter, the score, step tracking, hit zone, hit guide, New match and Recalibrate.
+
+No phone? Press **M** on the monitor to play with the mouse.
+
+## Play a friend online
+
+Two people, each at their own computer with their own phone (or the mouse), play each other from anywhere.
+
+1. Both open the site and press **Play**.
+2. One player types a name, clicks **Host a match**, then **Copy** and sends the link. The friend opens the link and joins. Or the friend clicks **Join** next to that name under **Open matches**, or types the 5-character match code.
+3. Each player connects a paddle as usual: scan the QR code on **your own** screen, calibrate, tap **Play**. Or press **M** for the mouse. The match starts once both are ready, and the host serves first.
+4. **R**, or **New match** in the phone's **⚙** Settings, starts a rematch. **Leave match** ends it and you're back to playing the CPU.
+
+During a match, **O** shows or hides the online panel. The score shows your opponent's name, and the status panel shows the delay to them.
+
+Each desktop runs the rally itself. Whoever hits the ball sends where it's going, and the player it's heading to makes the call (in, out, net, missed). A friend far away only delays when you see their shot, never your own swing.
+
+## Run it on your own computer
+
+No internet needed: the computer runs the game server itself, for phones and desktops on the same Wi-Fi.
 
 ```powershell
 npm install
@@ -12,34 +40,26 @@ npm start
 1. Open **http://localhost:3000** on the computer connected to the monitor.
 2. Put your phone on the **same Wi-Fi** and scan the QR code.
 3. The phone page uses this computer's own self-signed certificate. Tap **Advanced → Proceed** once.
-4. Calibrate on the phone: height and hand, then **Center**, then the **360° sweep**.
-5. Tap **Play**.
+4. Calibrate and play as above.
 
-While you play, the phone shows only the court: swipe up to move up, swipe down to move back, and the Net / Mid / Baseline ladder shows where you are. Everything else is behind the small **⚙** at the top right: Recenter, the score, step tracking, hit zone, hit guide, New match and Recalibrate.
+For an online match here, the other desktop opens the address shown at the bottom of the **Play online** panel, for example http://192.168.x.x:3000. It has to be on the same network.
 
-No phone? Press **M** on the monitor to play with the mouse.
+## The website (Cloudflare)
 
-## Play online (two desktops)
+The site runs on Cloudflare Workers, on its free plan. The pages are plain files. The game server is in `worker/`: each game (a monitor and its phone) gets its own small server, a Durable Object named by its game code and created close to that monitor, and one more keeps the list of open matches.
 
-Two people, each at their own computer with their own phone (or the mouse), play each other.
-
-1. Both open the game from the same server. This computer uses http://localhost:3000. The other desktop opens the address shown at the bottom of the **Play online** panel, for example http://192.168.x.x:3000.
-2. One player types a name and clicks **Host a match**. The other clicks **Join** next to that name under **Open matches**, or types the 5-character match code.
-3. Each player connects a paddle as usual: scan the QR code on **your own** screen, calibrate, tap **Play**. Or press **M** for the mouse. The match starts once both are ready, and the host serves first.
-4. **R**, or **New match** in the phone's **⚙** Settings, starts a rematch. **Leave match** ends it and you're back to playing the CPU.
-
-During a match, **O** shows or hides the online panel. The score shows your opponent's name, and the status panel shows the delay to them.
-
-Each desktop runs the rally itself. Whoever hits the ball sends where it's going, and the player it's heading to makes the call (in, out, net, missed). On the same network the delay is a few milliseconds.
-
-**Over the internet:** a desktop outside your network can't reach this computer by default. Give the server a public https address, for example with a Cloudflare tunnel (`cloudflared tunnel --url http://localhost:3000`), and have everyone open that address, including this computer. The game then hands out phone and share links on that address too, so phones work from any network, without the certificate warning.
+- **Update the site** after changing the game: `npm run deploy`. It builds `dist/` from `public/` and uploads it. On another computer, run `npx wrangler login` once first.
+- **Try the website version locally:** `npm run web`, then open http://localhost:8787.
+- **Free plan:** Cloudflare allows 100,000 requests a day. The pages themselves are free. What counts is game traffic through the server, where 20 messages make one request. A phone on the same Wi-Fi as its screen sends almost nothing through it (it talks to the screen directly). An online match sends about 70 messages a second, about 12,600 requests an hour, and so does a phone that can't link directly (on mobile data, for example). So the free plan covers about 7 hours a day of online matches. Past the limit the game server stops until the count resets at midnight UTC. Cloudflare's Workers Paid plan ($5 a month) raises it to millions.
+- **Your own domain:** Cloudflare dashboard → **Workers & Pages** → **phone-pickleball** → **Settings** → **Domains & Routes** → **Add** → **Custom domain** (the domain has to be on your Cloudflare account). The game hands out phone and share links on whatever address it was opened on.
+- The `.workers.dev` address comes from your account's workers.dev subdomain, shared by all your Workers.
 
 ## Controls
 
 | Action | How |
 |---|---|
 | Move | Side to side and back: automatic, your player runs to the ball. Up the court: you choose, see the next row |
-| Court position | Every point starts at the baseline. Once the ball is in play, **swipe your thumb up the phone screen** (toward the monitor) to move up: once to mid-court, twice to the net (just behind the kitchen line). Swipe down to move back. Anywhere on the play screen works, so you don't have to look, and a swipe in the middle of a swing doesn't count. The ▲ or ▼ lights up when you move. You can also tap **Net / Mid / Baseline** on the phone, take a real step toward the screen (see **Steps** below), press **W / S** (or **↑ / ↓**) on the monitor, or scroll the mouse wheel when playing with the mouse. The bar at the bottom of the monitor shows where you are |
+| Court position | Every point starts at the baseline. **Swipe your thumb up the phone screen** (toward the monitor) to move up: once to mid-court, twice to the net (just behind the kitchen line). Swipe down to move back. Anywhere on the play screen works, so you don't have to look. A swipe counts as soon as your thumb has moved a little, without lifting it (a thumb resting on the screen can swipe too). One stroke is one step: pause, turn back or lift your thumb for the next. A slow slide, or a swipe in the middle of a swing, doesn't count. The ▲ or ▼ lights up and the Net / Mid / Baseline ladder moves at once. Swipe whenever you like. Waiting for their serve, you walk up right away. Serving, you move up after your serve. A ball already on its way that has to bounce (the serve, the return, a low ball) you still meet where it lands, then you move up; the monitor says "after this shot". A step between points counts for the next point. You can also tap **Net / Mid / Baseline** on the phone, take a real step toward the screen (see **Steps** below), press **W / S** (or **↑ / ↓**) on the monitor, or scroll the mouse wheel when playing with the mouse. The bar at the bottom of the monitor shows where you are |
 | Volley | Up the court your player takes the ball in the air, before it bounces. Not the serve or the return of serve: those two must bounce first (the two-bounce rule) |
 | Smash | A high ball hit hard with the paddle up: tip the paddle back past straight up, then swing it down hard. It counts above about 1.6 m (1.4 m near the net, scaled to your height); the ball goes off at around 80–95 km/h, the screen shakes and the phone gives a big double buzz. Smash from mid-court or the net. At the baseline the hit guide tells you to step in. The guide says **Paddle up** while a smash ball comes, then **SMASH!** |
 | Paddle in front of you | Tilt the paddle up, as far as straight up (ready position, phone in front of your stomach). The elbow bends and the paddle comes in close |
@@ -91,14 +111,19 @@ A phone only reports its rotation accurately, not its position. The game turns r
 - **Wrong IP in the QR code** (for example with VPNs or virtual adapters): start with `$env:LAN_IP="192.168.x.x"; npm start`.
 - **No motion on iPhone:** tap Connect again and allow Motion & Orientation access.
 - **Paddle drifts sideways over time:** tap **⚙** on the phone, then **Recenter** while pointing at the screen.
-- **Steps not counted:** step firmly with the paddle held steady in front of you (not mid-swing), then stop for a moment. Recenter (**⚙**) while pointing at the screen, since that sets which way is forward. Steps only count once the ball is in play.
+- **Steps not counted:** step firmly with the paddle held steady in front of you (not mid-swing), then stop for a moment. Recenter (**⚙**) while pointing at the screen, since that sets which way is forward.
+- **Swiped, but your player didn't move up yet:** the ball on its way has to bounce first (the monitor says "after this shot"), or you're about to serve ("after your serve"). The ladder on the phone already shows your new spot, and you move as soon as the shot is played.
+- **Laggy paddle on the website:** put the phone on the same Wi-Fi as the screen. The delay in the phone's **⚙** Settings says ", direct" when the phone talks to the screen directly.
 - **It moves you when you didn't step:** tap **Step tracking: Off** in the phone's **⚙** Settings and swipe instead.
 - **A swipe up leaves the game:** swipes that start at the very bottom edge belong to the phone (the home gesture). Swipe in the middle of the screen.
 - **The volume buttons don't move you:** phones keep those for the volume and don't pass them to web pages (iPhone never; Chrome on Android neither), so the game swipes instead.
-- **The other desktop can't open the game:** same as for phones, Windows Firewall must allow Node on private networks, and both computers must be on the same network (or use a tunnel, see Play online).
+- **The other desktop can't open the game** (on your own computer): same as for phones, Windows Firewall must allow Node on private networks, and both computers must be on the same network. From further away, play on the website.
 
 ## Files
 
-- `server.js`: HTTP (3000) for the monitor, HTTPS (3443) for phones, WebSocket relay, QR code, online match list and pairing
-- `public/index.html`, `public/game.js`: the game (Three.js)
+- `public/index.html`, `public/game.js`: the game (Three.js). On the website it's at `/play`
 - `public/phone.html`, `public/phone.js`: the paddle controller
+- `public/home.html`, `public/404.html`: the website's home page and its page-not-found
+- `server.js`: the game server on your own computer. HTTP (3000) for the monitor, HTTPS (3443) for phones, WebSocket relay, QR code, online match list and pairing
+- `worker/`: the game server on the website (Cloudflare Workers). `index.js` routes connections, `room.js` is one game, `lobby.js` the open matches, `protocol.js` what each side may send (shared with `server.js`), `qr.js` the QR code
+- `wrangler.jsonc`, `scripts/build-site.mjs`: the website's Cloudflare settings and its build

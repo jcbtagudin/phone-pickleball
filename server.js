@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import selfsigned from 'selfsigned';
 import QRCode from 'qrcode';
+import { FROM_DISPLAY, FROM_PHONE, cleanName, randomCode } from './worker/protocol.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HTTP_PORT = Number(process.env.PORT || 3000);
@@ -95,10 +96,12 @@ function serveStatic(req, res) {
   if (pathname.startsWith('/vendor/')) {
     root = THREE_DIR;
     pathname = pathname.slice('/vendor'.length);
-  } else if (pathname === '/') {
-    pathname = '/index.html';
+  } else if (pathname === '/' || pathname === '/play') {
+    pathname = '/index.html'; // the game (on the website / is the home page, and the game is at /play)
   } else if (pathname === '/phone') {
     pathname = '/phone.html';
+  } else if (pathname === '/home') {
+    pathname = '/home.html'; // the website's home page, to look at locally
   }
   const file = path.normalize(path.join(root, pathname));
   if (!file.startsWith(root)) {
@@ -121,12 +124,10 @@ function serveStatic(req, res) {
 // ---------- rooms ----------
 // room code -> { display: ws, phone: ws, mp: { name, id } | null, peer: room | null }
 const rooms = new Map();
-const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function newCode() {
   let code;
-  do {
-    code = Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
-  } while (rooms.has(code));
+  do code = randomCode(4);
+  while (rooms.has(code));
   return code;
 }
 
@@ -139,13 +140,11 @@ function send(ws, msg) {
 // display joins it by its id. Once two are paired the server passes their {t:'peer'} messages back
 // and forth; the game itself runs on the two displays.
 const openMatches = new Map(); // match id -> hosting room
-const cleanName = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 20) || 'Player';
 
 function newMatchId() {
   let id;
-  do {
-    id = Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
-  } while (openMatches.has(id));
+  do id = randomCode(5);
+  while (openMatches.has(id));
   return id;
 }
 const matchList = () => [...openMatches].map(([id, room]) => ({ id, name: room.mp.name }));
@@ -245,11 +244,11 @@ async function handleConnection(ws) {
       return;
     }
 
-    // Fast path: once paired, relay everything to the other side untouched.
+    // Fast path: once paired, relay to the other side untouched (only what each side may say)
     if (ws.role && msg.t !== 'host' && msg.t !== 'join') {
       const room = rooms.get(ws.room);
       if (!room) return;
-      send(ws.role === 'phone' ? room.display : room.phone, text);
+      if (ws.role === 'phone' ? FROM_PHONE.has(msg.t) : FROM_DISPLAY.has(msg.t)) send(ws.role === 'phone' ? room.display : room.phone, text);
       return;
     }
 
@@ -269,7 +268,7 @@ async function handleConnection(ws) {
       send(ws, { t: 'mp-list', list: matchList() });
       console.log(`[room ${code}] display connected`);
     } else if (msg.t === 'join') {
-      const code = String(msg.code || '').toUpperCase();
+      const code = String(msg.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
       const room = rooms.get(code);
       if (!room) {
         send(ws, { t: 'error', message: `No game found with code ${code}. Check the code on the monitor.` });

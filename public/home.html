@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phone Pickleball · your phone is the paddle</title>
+  <meta name="description" content="Pickleball on any big screen, with your phone as the paddle. No app, no sign-up. Play the computer, or a friend anywhere in the world." />
+  <meta name="theme-color" content="#0b1d2a" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Phone Pickleball" />
+  <meta property="og:description" content="Pickleball on the big screen. Your phone is the paddle. Play a friend anywhere in the world." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='7' y='2' width='18' height='21' rx='8' fill='%23ff7a1a'/%3E%3Crect x='14' y='21' width='4' height='9' rx='2' fill='%23f6f3ea'/%3E%3C/svg%3E" />
+  <style>
+    :root { --ink: #0b1d2a; --ink2: #10263a; --paper: #f6f3ea; --muted: rgba(246,243,234,0.7); --accent: #ff7a1a; --court: #1f5fa8; --green: #0d2b22; --ball: #e9e15a; }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--ink); color: var(--paper); font-family: "Segoe UI", system-ui, -apple-system, sans-serif; line-height: 1.55; }
+    a { color: inherit; }
+    .wrap { width: min(1120px, 100% - 40px); margin: 0 auto; }
+
+    .top { display: flex; align-items: center; justify-content: space-between; padding: 18px 0; }
+    .brand { font-weight: 800; font-size: 20px; text-decoration: none; letter-spacing: -0.01em; }
+    .brand span, h1 em, h2 em { color: var(--accent); font-style: normal; }
+
+    .btn { display: inline-block; background: var(--accent); color: var(--ink); font-weight: 800; font-size: 18px; text-decoration: none; padding: 14px 26px; border-radius: 14px; border: 0; cursor: pointer; font-family: inherit; transition: transform 0.12s, filter 0.12s; }
+    .btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn.ghost { background: rgba(255,255,255,0.1); color: var(--paper); }
+    .btn.small { font-size: 15px; padding: 9px 18px; border-radius: 11px; }
+
+    .onphone { display: none; background: var(--ink2); border: 1px solid rgba(255,255,255,0.12); border-radius: 18px; padding: 18px; margin: 4px 0 18px; }
+    .onphone.on { display: block; }
+    .onphone p { margin: 0 0 12px; color: var(--muted); }
+    .onphone p b { color: var(--paper); }
+    .onphone form { display: flex; gap: 10px; }
+    .onphone input { width: 6.5em; font: inherit; font-size: 22px; font-weight: 700; letter-spacing: 0.2em; text-align: center; text-transform: uppercase; border: 0; border-radius: 12px; padding: 10px; }
+    .onphone .btn { flex: 1; font-size: 16px; padding: 12px; }
+
+    .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 40px; align-items: center; padding: 34px 0 56px; }
+    h1 { font-size: clamp(36px, 5.4vw, 62px); line-height: 1.04; letter-spacing: -0.025em; margin: 0 0 18px; }
+    .lead { font-size: 19px; color: var(--muted); margin: 0 0 26px; max-width: 34em; }
+    .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+    .fine { font-size: 14px; color: var(--muted); margin: 18px 0 0; }
+    .art svg { width: 100%; height: auto; display: block; }
+
+    section.block { padding: 48px 0; border-top: 1px solid rgba(255,255,255,0.08); }
+    h2 { font-size: clamp(26px, 3.4vw, 36px); letter-spacing: -0.02em; margin: 0 0 22px; line-height: 1.15; }
+    .steps { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; counter-reset: s; }
+    .steps li { background: var(--ink2); border-radius: 18px; padding: 20px; counter-increment: s; color: var(--muted); font-size: 15px; }
+    .steps li::before { content: counter(s); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: var(--ink); font-weight: 800; margin-bottom: 12px; }
+    .steps b { display: block; color: var(--paper); font-size: 17px; margin-bottom: 4px; }
+
+    .friends { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: start; }
+    .friends p { color: var(--muted); margin: 0 0 14px; font-size: 17px; }
+    .friends p b { color: var(--paper); }
+    .card { background: var(--ink2); border-radius: 18px; padding: 22px 24px; }
+    .card ol { margin: 0; padding-left: 22px; line-height: 1.9; }
+    .card .k { font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); font-weight: 800; margin-bottom: 6px; }
+
+    .features { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .features div { padding: 4px 0; }
+    .features b { font-size: 17px; }
+    .features p { margin: 6px 0 0; color: var(--muted); font-size: 15px; }
+
+    .end { text-align: center; padding: 56px 0 64px; border-top: 1px solid rgba(255,255,255,0.08); }
+    .end h2 { margin-bottom: 18px; }
+    footer { text-align: center; color: rgba(246,243,234,0.45); font-size: 13px; padding: 0 0 30px; }
+
+    @media (max-width: 900px) {
+      .hero, .friends { grid-template-columns: 1fr; }
+      .hero { padding-top: 10px; gap: 28px; }
+      .steps, .features { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 520px) {
+      .steps, .features { grid-template-columns: 1fr; }
+      .lead { font-size: 17px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <a class="brand" href="/">Phone <span>Pickleball</span></a>
+      <a class="btn small" href="/play">Play</a>
+    </header>
+
+    <!-- shown on phones: this site's other half -->
+    <div class="onphone" id="onPhone">
+      <p><b>On your phone?</b> The court goes on a computer or TV: open this site there and press Play, then scan its code with this phone. Or type the game code shown on that screen:</p>
+      <form id="codeForm">
+        <input id="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Game code" />
+        <button class="btn" type="submit">Use this phone as the paddle</button>
+      </form>
+    </div>
+
+    <section class="hero">
+      <div>
+        <h1>Pickleball on the big screen. <em>Your phone is the paddle.</em></h1>
+        <p class="lead">Open the game on a computer or TV, scan the code with your phone, and swing. No app, no sign-up. Play the computer, or a friend anywhere in the world.</p>
+        <div class="cta">
+          <a class="btn" href="/play">Play now</a>
+          <a class="btn ghost" href="#friends">Play a friend online</a>
+        </div>
+        <p class="fine">Works with iPhone and Android, right in the browser. No phone handy? You can play with the mouse.</p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <svg viewBox="0 0 560 420">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#1b3a55" />
+              <stop offset="0.45" stop-color="#14402f" />
+              <stop offset="1" stop-color="#0d2b22" />
+            </linearGradient>
+            <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#ff7a1a" stop-opacity="0.35" />
+              <stop offset="1" stop-color="#ff7a1a" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <!-- the screen -->
+          <rect x="36" y="22" width="488" height="300" rx="20" fill="#10263a" stroke="rgba(255,255,255,0.16)" stroke-width="3" />
+          <rect x="54" y="40" width="452" height="264" rx="9" fill="url(#sky)" />
+          <rect x="250" y="322" width="60" height="22" fill="#10263a" />
+          <rect x="196" y="342" width="168" height="10" rx="5" fill="#10263a" />
+          <!-- the court, in perspective -->
+          <polygon points="110,296 450,296 345,118 215,118" fill="#1f5fa8" />
+          <g stroke="#f6f3ea" stroke-width="2.5" fill="none" stroke-linejoin="round">
+            <polygon points="110,296 450,296 345,118 215,118" />
+            <line x1="161" y1="208" x2="399" y2="208" />
+            <line x1="192" y1="157" x2="368" y2="157" />
+            <line x1="280" y1="296" x2="280" y2="208" />
+            <line x1="280" y1="157" x2="280" y2="118" />
+          </g>
+          <!-- the net -->
+          <rect x="174" y="161" width="212" height="14" fill="rgba(8,20,30,0.55)" />
+          <line x1="174" y1="161" x2="386" y2="161" stroke="#f6f3ea" stroke-width="3" />
+          <line x1="174" y1="161" x2="174" y2="178" stroke="#f6f3ea" stroke-width="3" />
+          <line x1="386" y1="161" x2="386" y2="178" stroke="#f6f3ea" stroke-width="3" />
+          <!-- the ball, on its way -->
+          <path d="M238 262 Q 286 96 336 132" fill="none" stroke="rgba(246,243,234,0.55)" stroke-width="2.5" stroke-dasharray="3 9" stroke-linecap="round" />
+          <circle cx="338" cy="133" r="9" fill="#e9e15a" />
+          <g fill="#b8b03a"><circle cx="335" cy="130" r="1.6" /><circle cx="341" cy="131" r="1.6" /><circle cx="338" cy="137" r="1.6" /></g>
+          <!-- the phone, swung like a paddle -->
+          <g transform="rotate(-24 452 300)">
+            <path d="M378 316 A 92 92 0 0 1 404 238" fill="none" stroke="#ff7a1a" stroke-width="4" stroke-linecap="round" opacity="0.55" />
+            <path d="M360 330 A 118 118 0 0 1 390 228" fill="none" stroke="#ff7a1a" stroke-width="3" stroke-linecap="round" opacity="0.3" />
+            <rect x="414" y="228" width="78" height="146" rx="14" fill="#0b1d2a" stroke="#f6f3ea" stroke-width="4" />
+            <rect x="421" y="238" width="64" height="126" rx="7" fill="url(#glow)" />
+            <path d="M440 260 L453 250 L466 260" fill="none" stroke="rgba(246,243,234,0.7)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="430" y="270" width="46" height="13" rx="4" fill="rgba(255,255,255,0.16)" />
+            <rect x="430" y="288" width="46" height="13" rx="4" fill="rgba(255,255,255,0.16)" />
+            <rect x="430" y="306" width="46" height="13" rx="4" fill="#ff7a1a" />
+            <path d="M440 334 L453 344 L466 334" fill="none" stroke="rgba(246,243,234,0.7)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li><b>Open the court</b>Go to this site on a laptop, desktop or smart TV browser and press Play.</li>
+        <li><b>Scan the code</b>Point your phone's camera at the QR code on the screen. Your phone is now the paddle.</li>
+        <li><b>Calibrate once</b>Your height, point at the screen, then a few big arm circles so the game knows your reach.</li>
+        <li><b>Swing</b>Hold the phone like a paddle handle. Swing speed is power; turn the screen to the sky to lob.</li>
+      </ol>
+    </section>
+
+    <section class="block friends" id="friends">
+      <div>
+        <h2>Play a friend, <em>anywhere</em></h2>
+        <p>Each of you needs a screen and a phone. One of you hosts a match and sends the link; the other opens it, and you're on the same court.</p>
+        <p>Each screen runs the rally itself, so a friend on the other side of the world doesn't make your own swings lag. Keep your phone on the same Wi-Fi as your screen: the paddle then talks to it directly.</p>
+      </div>
+      <div class="card">
+        <div class="k">Start a match</div>
+        <ol>
+          <li>Press <b>Play</b>, then <b>Host a match</b>.</li>
+          <li><b>Copy</b> the link and send it to your friend.</li>
+          <li>Your friend opens it and connects their phone.</li>
+          <li>The match starts when both paddles are ready. First to 11, win by 2.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="features">
+        <div><b>Real swings</b><p>Your phone's gyroscope sets the power. Meet the ball early for cross-court, late for down the line.</p></div>
+        <div><b>Volley and smash</b><p>Swipe up on the phone to move to the net, then put away high balls with a smash.</p></div>
+        <div><b>A CPU that fights back</b><p>Three levels. It lobs you at the net, hits at your feet, and now and then digs out your smash.</p></div>
+        <div><b>A hit guide</b><p>A ring shows where and when to swing, with a countdown, until you have the timing.</p></div>
+      </div>
+    </section>
+
+    <section class="end">
+      <h2>Grab your phone.</h2>
+      <a class="btn" href="/play">Play now</a>
+    </section>
+    <footer>Phone Pickleball · made with three.js</footer>
+  </div>
+
+  <script>
+    // on a phone, offer the paddle side first
+    const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 700;
+    document.getElementById('onPhone').classList.toggle('on', phone);
+    document.getElementById('codeForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('code');
+      const code = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (code.length !== 4) {
+        input.focus();
+        return;
+      }
+      location.href = `/phone?room=${code}`;
+    });
+  </script>
+</body>
+</html>

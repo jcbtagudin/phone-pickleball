@@ -1,0 +1,23 @@
+// Cloudflare Worker for the public website: npm run deploy (after npx wrangler login once).
+// npm run web runs the same thing on this computer, at http://localhost:8787.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "phone-pickleball",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "build": { "command": "node scripts/build-site.mjs", "watch_dir": ["public", "scripts"] },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/ws"],
+    "not_found_handling": "404-page"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "Room" },
+      { "name": "LOBBY", "class_name": "Lobby" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room", "Lobby"] }],
+  "observability": { "enabled": true }
+}

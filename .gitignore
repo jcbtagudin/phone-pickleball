@@ -1,3 +1,6 @@
 node_modules/
 cert/
 .claude/settings.local.json
+dist/
+.wrangler/
+.dev.vars

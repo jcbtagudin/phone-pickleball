@@ -1,11 +1,13 @@
 {
   "name": "phone-pickleball",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Pickleball on the big screen, with your phone as the paddle.",
+  "private": true,
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node server.js"
+    "start": "node server.js",
+    "build": "node scripts/build-site.mjs",
+    "web": "wrangler dev",
+    "deploy": "wrangler deploy"
   },
   "keywords": [],
   "author": "",
@@ -16,5 +18,8 @@
     "selfsigned": "^5.5.0",
     "three": "^0.187.0",
     "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
   }
 }

@@ -9,6 +9,7 @@
   let heightCm = Number(localStorage.getItem('pb-height') || 170);
   let lastSend = 0;
   let rotSpeed = 0; // deg/s magnitude from devicemotion
+  let stanceShown = 0; // the court spot the ladder shows: the monitor's word, or a step just sent
   let gotOrientation = false;
   let wakeLock = null;
   let armAcc = null; // arm-length measurement during the sweep: least squares of accel.y vs spin^2
@@ -91,10 +92,18 @@
 
   // ---------- networking
   function send(msg) {
+    // the paddle stream and latency checks take the direct link to the monitor when it's open
+    if (rtcOpen() && (msg.t === 'o' || msg.t === 'ping')) {
+      try {
+        rtc.ch.send(JSON.stringify(msg));
+        return;
+      } catch {}
+    }
     if (ws && ws.readyState === 1 && joined) ws.send(JSON.stringify(msg));
   }
   function connect() {
-    ws = new WebSocket(`wss://${location.host}/ws`);
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws?room=${encodeURIComponent(code)}`);
     ws.onopen = () => {
       setNet(false, 'Joining…');
       ws.send(JSON.stringify({ t: 'join', code }));
@@ -114,6 +123,65 @@
       onMessage(m);
     };
   }
+  // a keepalive, so the connection isn't dropped while the paddle talks over the direct link
+  setInterval(() => {
+    if (ws && ws.readyState === 1 && joined) ws.send('{"t":"ka"}');
+  }, 30000);
+
+  // ---------- the direct link to the monitor (WebRTC): the monitor offers it once this phone joins, and
+  // on the same Wi-Fi (usually) the paddle's stream then skips the server, which may be far away
+  const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
+  const rtc = { pc: null, ch: null, early: [] };
+  const rtcOpen = () => rtc.ch?.readyState === 'open';
+  function rtcStop() {
+    const pc = rtc.pc;
+    Object.assign(rtc, { pc: null, ch: null, early: [] });
+    if (pc) {
+      try {
+        pc.close();
+      } catch {}
+    }
+  }
+  function onRtc(m) {
+    if (m.sdp?.type === 'offer') {
+      rtcStop();
+      if (typeof RTCPeerConnection !== 'function') return;
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      rtc.pc = pc;
+      pc.ondatachannel = (e) => {
+        if (rtc.pc !== pc) return;
+        rtc.ch = e.channel;
+        e.channel.onmessage = (ev) => {
+          let msg;
+          try {
+            msg = JSON.parse(ev.data);
+          } catch {
+            return;
+          }
+          if (msg && (msg.t === 'hit' || msg.t === 'pong')) onMessage(msg);
+        };
+      };
+      pc.onicecandidate = (e) => {
+        if (e.candidate && rtc.pc === pc) send({ t: 'rtc', ice: e.candidate.toJSON() });
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' && rtc.pc === pc) rtcStop();
+      };
+      pc.setRemoteDescription(m.sdp)
+        .then(() => {
+          for (const c of rtc.early.splice(0)) pc.addIceCandidate(c).catch(() => {});
+          return pc.createAnswer();
+        })
+        .then((answer) => pc.setLocalDescription(answer))
+        .then(() => {
+          if (rtc.pc === pc) send({ t: 'rtc', sdp: pc.localDescription.toJSON() });
+        })
+        .catch(() => {});
+    } else if (m.ice && rtc.pc) {
+      if (rtc.pc.remoteDescription) rtc.pc.addIceCandidate(m.ice).catch(() => {});
+      else if (rtc.early.length < 50) rtc.early.push(m.ice);
+    }
+  }
 
   function onMessage(m) {
     switch (m.t) {
@@ -132,9 +200,14 @@
         ws.close();
         break;
       case 'display-gone':
+        rtcStop();
         setNet(false, 'Monitor closed');
         break;
+      case 'rtc':
+        onRtc(m);
+        break;
       case 'kicked':
+        rtcStop();
         ws.onclose = null;
         setNet(false, 'Disconnected');
         go('start');
@@ -185,7 +258,7 @@
         const t0 = pings.get(m.id);
         if (t0) {
           pings.delete(m.id);
-          $('lat').textContent = `Latency ${Math.round(performance.now() - t0)} ms round trip`;
+          $('lat').textContent = `Latency ${Math.round(performance.now() - t0)} ms round trip${rtcOpen() ? ', direct' : ''}`;
         }
         break;
       }
@@ -386,9 +459,8 @@
       // a step once counted stays counted
       while (Math.abs(s.sent) < n && (s.sent === 0 || Math.sign(s.sent) === d)) {
         s.sent += d;
-        send({ t: 'step', d });
+        stepBy(d);
         if (navigator.vibrate) navigator.vibrate(20);
-        flashArrow(d);
         $('stepInfo').textContent = `Last step: ${d > 0 ? 'in ▲' : 'back ▼'} · moved ${Math.round(dist * 100)} cm`;
       }
     }
@@ -400,6 +472,7 @@
     $('stepInfo').textContent = steps.on && !steps.fwd ? 'Recenter, pointing at the screen, to use real steps.' : '';
   }
   function showStance(n) {
+    stanceShown = n;
     document.querySelectorAll('#courtSeg button').forEach((b) => b.classList.toggle('sel', Number(b.dataset.n) === n));
   }
 
@@ -532,16 +605,37 @@
   $('restartBtn').onclick = () => send({ t: 'restart' });
 
   // Thumb swipe anywhere on the play screen, no need to look: up the screen (toward the monitor) is a
-  // step in, down a step back. Not mid-swing: a thumb sliding about while you swing isn't a swipe.
-  const SWIPE = { min: 50, maxTime: 700, ratio: 1.5 }; // px along the phone, ms, along : across
-  const swipe = { id: null, x: 0, y: 0, t: 0, swung: false, at: 0 };
+  // step in, down a step back. It counts the moment the thumb has moved far enough, without waiting for
+  // it to lift, and a thumb resting on the screen can swipe too. A slow slide isn't a swipe, and nor is
+  // a thumb sliding about while you swing. One stroke is one step, however long: the next begins when
+  // the thumb lifts, pauses or turns back.
+  const SWIPE = {
+    min: 36, // px along the phone
+    window: 400, // ms: ...within this long
+    ratio: 1.2, // along : across
+    swing: 300, // deg/s: the phone turning faster than this is a swing
+    pause: 150, // ms without moving ends a stroke
+    back: 10, // px back the other way ends one too
+  };
+  const swipe = { id: null, hist: [], lock: 0, ext: 0, done: false };
   const playEl = $('s-play');
+
+  // a step: to the monitor, and shown here at once (the monitor's answer puts the ladder right if it can't)
+  function stepBy(d) {
+    send({ t: 'step', d });
+    flashArrow(d);
+    const last = document.querySelectorAll('#courtSeg button').length - 1;
+    showStance(Math.max(0, Math.min(last, stanceShown + d)));
+  }
 
   // court position: a thumb swipe (below), a tap on a spot, or a real step (felt by the phone, above)
   document.querySelectorAll('#courtSeg button').forEach((b) => {
     b.addEventListener('click', () => {
-      if (performance.now() - swipe.at < 400) return; // the end of a swipe, not a tap
-      send({ t: 'step', to: Number(b.dataset.n) });
+      if (swipe.done) return; // the end of a swipe, not a tap
+      const n = Number(b.dataset.n);
+      send({ t: 'step', to: n });
+      showStance(n);
+      tick();
     });
   });
   // the arrow you swiped (or stepped) lights up for a moment
@@ -551,25 +645,45 @@
     clearTimeout(el.hitTimer);
     el.hitTimer = setTimeout(() => el.classList.remove('hit'), 120);
   }
+  // hist: the thumb's last moments, [time, x, y, phone turning speed], back to the last one before the
+  // window. lock: the step this stroke made (+1 / -1), ext: how far up (or down) the stroke has gone.
+  function trackSwipe(e) {
+    if (e.pointerId !== swipe.id) return;
+    const now = performance.now();
+    const s = [now, e.clientX, e.clientY, rotSpeed];
+    const last = swipe.hist[swipe.hist.length - 1];
+    if (swipe.lock) {
+      const back = swipe.lock > 0 ? s[2] - swipe.ext : swipe.ext - s[2];
+      if (now - last[0] < SWIPE.pause && back < SWIPE.back) {
+        // the stroke that made the last step, still going
+        swipe.ext = swipe.lock > 0 ? Math.min(swipe.ext, s[2]) : Math.max(swipe.ext, s[2]);
+        swipe.hist = [s];
+        return;
+      }
+      swipe.lock = 0; // it paused or turned back: a new stroke, from there
+      swipe.hist = [last, s];
+    } else {
+      swipe.hist.push(s);
+      while (swipe.hist.length > 2 && now - swipe.hist[1][0] > SWIPE.window) swipe.hist.shift();
+    }
+    const h = swipe.hist;
+    const dx = s[1] - h[0][1];
+    const dy = s[2] - h[0][2];
+    if (Math.abs(dy) < SWIPE.min || Math.abs(dy) < SWIPE.ratio * Math.abs(dx)) return;
+    if (h.some((q) => q[3] > SWIPE.swing)) return; // mid-swing
+    const d = dy < 0 ? 1 : -1;
+    Object.assign(swipe, { lock: d, ext: s[2], done: true, hist: [s] });
+    stepBy(d);
+    tick();
+  }
   playEl.addEventListener('pointerdown', (e) => {
     if (!e.isPrimary) return;
-    Object.assign(swipe, { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), swung: rotSpeed > STEP.gate });
+    Object.assign(swipe, { id: e.pointerId, hist: [[performance.now(), e.clientX, e.clientY, rotSpeed]], lock: 0, done: false });
   });
-  playEl.addEventListener('pointermove', (e) => {
-    if (e.pointerId === swipe.id && rotSpeed > STEP.gate) swipe.swung = true;
-  });
+  playEl.addEventListener('pointermove', trackSwipe);
   playEl.addEventListener('pointerup', (e) => {
-    if (e.pointerId !== swipe.id) return;
-    swipe.id = null;
-    const dx = e.clientX - swipe.x;
-    const dy = e.clientY - swipe.y;
-    if (swipe.swung || rotSpeed > STEP.gate || performance.now() - swipe.t > SWIPE.maxTime) return;
-    if (Math.abs(dy) < SWIPE.min || Math.abs(dy) < SWIPE.ratio * Math.abs(dx)) return;
-    const d = dy < 0 ? 1 : -1;
-    swipe.at = performance.now();
-    send({ t: 'step', d });
-    tick();
-    flashArrow(d);
+    trackSwipe(e);
+    if (e.pointerId === swipe.id) swipe.id = null;
   });
   playEl.addEventListener('pointercancel', (e) => {
     if (e.pointerId === swipe.id) swipe.id = null;

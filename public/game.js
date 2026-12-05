@@ -887,7 +887,8 @@ const inBounds = (b) => Math.abs(b.x) <= HALF_W + BALL_R && Math.abs(b.z) <= HAL
 // ---------------------------------------------------------------- game state
 // drop: how far bent knees have lowered the body (m), set each frame by drawBody
 // stance: where you wait between shots, an index into STANCES (steps move you)
-const player = { pos: new THREE.Vector3(0, 0, 5.8), vel: new THREE.Vector3(), avatar: makeAvatar(0xff7a1a, PLAYER_PADDLE_SCALE), plan: null, drop: 0, stance: 0 };
+// spot: where this point put you, to serve or to take their serve
+const player = { pos: new THREE.Vector3(0, 0, 5.8), vel: new THREE.Vector3(), avatar: makeAvatar(0xff7a1a, PLAYER_PADDLE_SCALE), plan: null, drop: 0, stance: 0, spot: new THREE.Vector3(0, 0, 5.8) };
 const cpu = {
   pos: new THREE.Vector3(0, 0, -5.8),
   drop: 0,
@@ -934,6 +935,9 @@ const net = {
   againAt: -Infinity, // guest: when we last asked for a new match
   msg: '', // shown in the online panel, e.g. "No open match with code …"
   msgUntil: 0,
+  link: null, // on the website, the guest's own connection to the host's room, which carries the match
+  linkQueue: [], // sent once that connection opens
+  joinAsked: (new URLSearchParams(location.search).get('join') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5), // ?join=CODE in the link
 };
 function cleanName(s) {
   return String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 20);
@@ -947,7 +951,52 @@ const Q_HALF_TURN = new THREE.Quaternion().setFromAxisAngle(AXIS_Y, Math.PI); //
 const ballFix = new THREE.Vector3(); // eases the drawn ball onto a corrected path instead of jumping
 const helloMsg = () => ({ k: 'hello', name: net.name, h: ctrl.heightM, hand: ctrl.hand, arm: ctrl.armLen });
 function peerSend(d) {
-  send({ t: 'peer', d });
+  if (!net.link) {
+    send({ t: 'peer', d });
+    return;
+  }
+  const s = JSON.stringify({ t: 'peer', d });
+  if (net.link.readyState === 1) net.link.send(s);
+  else if (net.link.readyState === 0 && net.linkQueue.length < 50) net.linkQueue.push(s);
+}
+// On the website a match runs through the host's room, so the guest connects there too, with the key the
+// server handed out. (On your own server.js the match goes through the usual connection: no `via`.)
+function openPeerLink(via) {
+  closePeerLink();
+  const room = String(via?.room || '');
+  const key = String(via?.key || '');
+  if (!/^[A-Z0-9]{4}$/.test(room) || !/^[a-f0-9]{32}$/.test(key)) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const link = new WebSocket(`${proto}://${location.host}/ws?room=${room}&peer=${key}`);
+  net.link = link;
+  net.linkQueue = [];
+  link.onopen = () => {
+    for (const s of net.linkQueue.splice(0)) link.send(s);
+  };
+  link.onmessage = (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    if (m?.t === 'peer' || m?.t === 'mp-left') onMessage(m);
+  };
+  link.onclose = () => {
+    if (net.link !== link) return;
+    net.link = null;
+    if (vsPeer()) endOnline(`Lost the connection to ${net.peerName}`);
+  };
+}
+function closePeerLink() {
+  const link = net.link;
+  net.link = null;
+  net.linkQueue = [];
+  if (link) {
+    try {
+      link.close();
+    } catch {}
+  }
 }
 
 // Before the ball bounces on your side: the best spot to meet it in the air, as a volley (`volley`, the
@@ -1065,6 +1114,7 @@ function awardPoint(winner, reason, score = null) {
   marker.visible = false;
   player.plan = null;
   cpu.plan = null;
+  setStance(0); // back to the baseline for the next point (a step from here on counts for it)
   if (score) [match.you, match.cpu] = score;
   else if (winner === 'P') match.you++;
   else match.cpu++;
@@ -1099,7 +1149,7 @@ function setupServe() {
   ball.vx = ball.vy = ball.vz = 0;
   ball.state = 'held';
   player.vel.set(0, 0, 0);
-  setStance(0); // every point starts back at the baseline
+  // the stance was set back to the baseline when the last point ended: a step since then stands
   const evenScore = (match.server === 'P' ? match.you : match.cpu) % 2 === 0;
   if (match.server === 'P') {
     player.pos.set(evenScore ? 1.5 : -1.5, 0, HALF_L + 0.35);
@@ -1111,6 +1161,7 @@ function setupServe() {
     if (vsPeer()) banner(`${esc(net.peerName)} serves`, '', 1300); // they swing when they're ready
     else cpuServeAt = clock + 1.4;
   }
+  player.spot.copy(player.pos);
   updateScore();
 }
 
@@ -1123,6 +1174,7 @@ function startMatch() {
   if (ctrl.source !== 'none') hide('lobby'); // no paddle (the phone dropped out): keep showing how to connect
   show('score');
   show('court');
+  setStance(0);
   setupServe();
   sendScore('Game on!');
   renderOnline();
@@ -1177,23 +1229,27 @@ function setStance(n) {
 }
 
 // d: +1 a step up the court, -1 a step back. Or `to`: straight to that spot (tapped on the phone).
+// Taken at any moment of play, between points and before the serve too, and you go there at once,
+// except to serve (from the baseline) or to meet a ball already on its way that has to bounce.
+// The phone shows the move as it sends it; every step gets the spot back, to put the phone right.
 function stepCourt(d, to = null) {
-  if (phase !== 'play') return;
-  const n = to == null ? player.stance + Math.sign(d) : clamp(Math.round(to), 0, STANCES.length - 1);
-  const up = n > player.stance;
-  if (ball.state !== 'live') {
-    // each point starts at the baseline: stepping back to your spot between points is fine
-    if (up) toast('Step in once the ball is in play');
+  if (phase !== 'play') {
     send({ t: 'stance', n: player.stance });
     return;
   }
+  const n = to == null ? player.stance + Math.sign(d) : clamp(Math.round(to), 0, STANCES.length - 1);
   if (n === player.stance || n < 0 || n >= STANCES.length) {
     if (d > 0 && n >= STANCES.length) toast('Already at the net');
     send({ t: 'stance', n: player.stance });
     return;
   }
+  const up = n > player.stance;
   setStance(n);
-  toast(`${up ? '▲' : '▼'} ${STANCES[n].name}`);
+  // said, or the move would look ignored
+  let after = '';
+  if ((ball.state === 'held' || (ball.state === 'dead' && !match.over)) && match.server === 'P') after = ' · after your serve';
+  else if (up && ball.state === 'live' && player.plan?.target && player.plan.kind === 'bounce') after = ' · after this shot';
+  toast(`${up ? '▲' : '▼'} ${STANCES[n].name}${after}`);
   sfx(up ? 330 : 250, 0.07, 'sine', 0.16);
 }
 
@@ -1300,7 +1356,7 @@ function playerHit(contact, offCenter) {
     trail.material.color.setHex(TRAIL_COLOR);
     sfx(520 + p * 380, 0.07, 'square', 0.22);
   }
-  send({ t: 'hit', power: smash ? 1 : p, smash });
+  toPhone({ t: 'hit', power: smash ? 1 : p, smash });
 }
 
 // the ball you hit back: deep, short (a drop), or high when it gets away from them
@@ -1449,7 +1505,8 @@ function updatePlayer(dt) {
     let target = null;
     if (ball.state === 'held' && match.server === 'P') target = null; // stay at the serve spot
     else if (player.plan && player.plan.target) target = player.plan.target;
-    else if (ball.state !== 'held') target = _home.set(player.pos.x * 0.6, 0, STANCES[player.stance].z);
+    else if (ball.state === 'held' && player.stance === 0) target = player.spot; // waiting for their serve
+    else target = _home.set(player.pos.x * 0.6, 0, STANCES[player.stance].z);
     steer(player, target, PLAYER_SPEED, PLAYER_ACCEL, dt);
   }
 
@@ -1795,7 +1852,7 @@ let lastHitSpeed = 0;
 let lastHitSmash = false;
 function updateStatus() {
   const ctrlEl = $('stCtrl');
-  if (ctrl.source === 'phone') ctrlEl.innerHTML = '<span class="pill ok"></span>Phone paddle';
+  if (ctrl.source === 'phone') ctrlEl.innerHTML = `<span class="pill ok"></span>Phone paddle${rtcOpen() ? ' · direct' : ''}`;
   else if (ctrl.source === 'mouse') ctrlEl.innerHTML = '<span class="pill ok"></span>Mouse';
   else ctrlEl.innerHTML = '<span class="pill"></span>Waiting for phone';
   $('stArm').textContent = `${Math.round(ctrl.armLen * 100)} cm${ctrl.armSource === 'measured' ? ' · measured' : ''}`;
@@ -1846,6 +1903,9 @@ function sfxWin(won) {
 }
 
 // ---------------------------------------------------------------- networking
+// The steps on the QR card: from your own computer's server (plain http) the phone needs the same Wi-Fi
+// and accepts that computer's certificate; on the website (https) it needs neither.
+document.querySelectorAll(location.protocol === 'https:' ? '#lobby .lanOnly' : '#lobby .webOnly').forEach((el) => el.remove());
 let ws = null;
 function send(msg) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -1857,6 +1917,7 @@ function connect() {
   ws.onopen = () => send({ t: 'host', origin: location.origin });
   ws.onclose = () => {
     $('phoneUrl').textContent = 'Lost connection to the server, retrying…';
+    rtcStop();
     if (ctrl.source === 'phone') ctrl.source = 'none';
     if (net.state !== 'off') endOnline('Lost the connection to the server');
     setTimeout(connect, 1500);
@@ -1871,6 +1932,79 @@ function connect() {
     onMessage(m);
   };
 }
+// a keepalive, so a quiet connection (the monitor waiting at the QR code, say) isn't dropped
+setInterval(() => send({ t: 'ka' }), 30000);
+
+// ---- the direct link to the phone (WebRTC). The server may be far away (on the website), so once the
+// phone and this computer find a way to reach each other (the same Wi-Fi, usually), the paddle's stream
+// goes straight between them. The server only carries the setup ('rtc' messages); until the link opens,
+// or if it can't be made, everything goes through the server as before.
+const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
+const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'ping']);
+const rtc = { pc: null, ch: null, early: [] };
+const rtcOpen = () => rtc.ch?.readyState === 'open';
+function rtcStop() {
+  const pc = rtc.pc;
+  Object.assign(rtc, { pc: null, ch: null, early: [] });
+  if (pc) {
+    try {
+      pc.close();
+    } catch {}
+  }
+}
+function rtcStart() {
+  rtcStop();
+  if (typeof RTCPeerConnection !== 'function') return;
+  const pc = new RTCPeerConnection(RTC_CONFIG);
+  // unordered and never resent: a late paddle reading is no use, the next one is already on its way
+  const ch = pc.createDataChannel('paddle', { ordered: false, maxRetransmits: 0 });
+  Object.assign(rtc, { pc, ch });
+  ch.onmessage = (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    if (m && PHONE_LINK_SAYS.has(m.t)) onMessage(m);
+  };
+  pc.onicecandidate = (e) => {
+    if (e.candidate && rtc.pc === pc) send({ t: 'rtc', ice: e.candidate.toJSON() });
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed' && rtc.pc === pc) rtcStop();
+  };
+  pc.createOffer()
+    .then((offer) => pc.setLocalDescription(offer))
+    .then(() => {
+      if (rtc.pc === pc) send({ t: 'rtc', sdp: pc.localDescription.toJSON() });
+    })
+    .catch(() => {});
+}
+function onRtc(m) {
+  const pc = rtc.pc;
+  if (!pc) return;
+  if (m.sdp?.type === 'answer') {
+    pc.setRemoteDescription(m.sdp)
+      .then(() => {
+        for (const c of rtc.early.splice(0)) pc.addIceCandidate(c).catch(() => {});
+      })
+      .catch(() => {});
+  } else if (m.ice) {
+    if (pc.remoteDescription) pc.addIceCandidate(m.ice).catch(() => {});
+    else if (rtc.early.length < 50) rtc.early.push(m.ice);
+  }
+}
+// to the phone: the buzz on a hit and the latency replies take the direct link when it's open
+function toPhone(msg) {
+  if (rtcOpen()) {
+    try {
+      rtc.ch.send(JSON.stringify(msg));
+      return;
+    } catch {}
+  }
+  send(msg);
+}
 
 function onMessage(m) {
   switch (m.t) {
@@ -1880,6 +2014,14 @@ function onMessage(m) {
       $('qr').innerHTML = m.qrSvg;
       net.shareUrl = typeof m.shareUrl === 'string' ? m.shareUrl : '';
       renderOnline();
+      // opened from a friend's link (…/play?join=CODE): join their match
+      if (net.joinAsked.length === 5 && net.state === 'off') {
+        const code = net.joinAsked;
+        net.joinAsked = '';
+        history.replaceState(null, '', location.pathname);
+        $('netCode').value = code;
+        joinMatch(code);
+      }
       break;
     // online matches
     case 'mp-list':
@@ -1896,6 +2038,7 @@ function onMessage(m) {
       renderOnline();
       break;
     case 'mp-paired':
+      if (m.via) openPeerLink(m.via); // first, so the hello below waits for it
       onPaired(m.role, m.name);
       break;
     case 'mp-left':
@@ -1908,6 +2051,7 @@ function onMessage(m) {
       onPeer(m.d);
       break;
     case 'phone-connected':
+      rtcStart();
       ctrl.source = 'phone';
       ctrl.hasOrientation = false;
       ctrl.gyroSeen = false;
@@ -1924,6 +2068,7 @@ function onMessage(m) {
       } else banner('Phone reconnected', 'Paddle off? Recenter: ⚙ at the top right of your phone', 2000);
       break;
     case 'phone-disconnected':
+      rtcStop();
       if (ctrl.source === 'phone') {
         ctrl.source = 'none';
         ctrl.sweeping = false;
@@ -1983,7 +2128,10 @@ function onMessage(m) {
       else stepCourt(num(m.d));
       break;
     case 'ping':
-      send({ t: 'pong', id: m.id });
+      toPhone({ t: 'pong', id: m.id });
+      break;
+    case 'rtc': // setting up the direct link, from the phone
+      onRtc(m);
       break;
   }
 }
@@ -2087,6 +2235,7 @@ function onPaired(role, name) {
 // The match is over: they left, we left, or the server connection dropped. Back to the CPU.
 function endOnline(text = '') {
   const wasPaired = vsPeer();
+  closePeerLink();
   Object.assign(net, { state: 'off', role: null, hostId: null, sentReady: false, peerReady: false, live: false, remote: null, pendingCall: null });
   setNetMsg(text);
   if (wasPaired) {
@@ -2290,13 +2439,26 @@ function renderOnline() {
   $('netListWrap').classList.toggle('hidden', net.state === 'paired');
   $('netHostId').textContent = net.hostId || '';
   $('netPeer').textContent = net.peerName;
-  $('netShare').textContent = net.shareUrl || '…';
+  // while hosting: a link that opens the game and joins this match straight away
+  const hosting = net.state === 'hosting' && !!net.hostId;
+  $('netShareK').textContent = hosting ? 'Send a friend this link:' : 'Other desktops open the game at';
+  $('netShare').textContent = (hosting ? joinLink(net.hostId) : net.shareUrl) || '…';
+  $('netShare').parentElement.classList.toggle('hosting', hosting);
   $('netMsg').textContent = net.msg || onlineHint();
   $('netMsg').classList.toggle('err', !!net.msg);
   const list = net.list.filter((x) => x.id !== net.hostId);
   $('netList').innerHTML = list.length
     ? list.map((x) => `<li><span>${esc(x.name)}</span><button data-join="${x.id}">Join</button></li>`).join('')
     : '<li class="none">No open matches yet. Host one, or ask a friend to.</li>';
+}
+function joinLink(id) {
+  try {
+    const u = new URL(net.shareUrl);
+    u.searchParams.set('join', id);
+    return u.href;
+  } catch {
+    return net.shareUrl;
+  }
 }
 function joinMatch(id) {
   const code = String(id || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
@@ -2340,6 +2502,12 @@ function joinMatch(id) {
   $('netList').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-join]');
     if (b) joinMatch(b.dataset.join);
+  });
+  $('netCopy').addEventListener('click', () => {
+    const text = $('netShare').textContent;
+    const selectIt = () => getSelection().selectAllChildren($('netShare'));
+    if (!navigator.clipboard) return selectIt(); // a page on plain http (another desktop on your Wi-Fi)
+    navigator.clipboard.writeText(text).then(() => setNetMsg('Copied. Send it to your friend.'), selectIt);
   });
   // under the lobby card while the lobby shows, at the side (O) during a match
   new MutationObserver(renderOnline).observe($('lobby'), { attributes: true, attributeFilter: ['class'] });
