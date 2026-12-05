@@ -28,8 +28,22 @@ const PLAN_EXTEND = 0.85; // how much a typical swing straightens the arm, used 
 // Low balls: pointing the paddle down bends your knees, lowering your whole body by up to this much
 // (scaled by your height), so the paddle gets down to a ball near the ground.
 const CROUCH_DROP = 0.4;
-const POV_FOV = 66;
-const CHASE_FOV = 48;
+// View: how much the first-person camera takes in, top to bottom (degrees). Normal is the original.
+// Picked on the phone (⚙ Settings, View) or with [ and ] on the monitor, and kept between visits. Wider
+// shows more above you (high balls, lobs) and to the sides, with everything a little smaller. The chase
+// view widens along with it.
+const VIEW_WIDTHS = [
+  { id: 'normal', name: 'Normal', fov: 66 },
+  { id: 'wide', name: 'Wide', fov: 74 },
+  { id: 'wider', name: 'Wider', fov: 82 },
+  { id: 'widest', name: 'Widest', fov: 90 },
+];
+const VIEW_KEY = 'pb-view';
+let viewWidth = VIEW_WIDTHS.find((w) => w.id === localStorage.getItem(VIEW_KEY)) || VIEW_WIDTHS[0];
+const CHASE_FOV = 48; // at Normal
+// A high ball coming (a pop-up to smash, a lob): the first-person camera looks up far enough to keep it
+// at least this far inside the top of the screen.
+const HIGH_BALL_MARGIN = 9 * D2R;
 const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
@@ -38,10 +52,11 @@ const AXIS_Z = new THREE.Vector3(0, 0, 1);
 //   aiPop   - chance it pops a ball up high and short (a smash for you, if you step in)
 //   aiLob   - chance it lobs you when you've come up the court
 //   aiSmash - chance it gets its paddle on your smash at all (it can only pop it back up)
+//   aiOver  - chance it smashes a high ball of yours (a lob, a pop-up) out of the air: Pro only
 const ASSIST = {
-  1: { name: 'Easy', aiSpeed: 3.4, aiErr: 0.9, aiMiss: 0.12, aiPop: 0.14, aiLob: 0.05, aiSmash: 0.15 },
-  2: { name: 'Normal', aiSpeed: 4.3, aiErr: 0.6, aiMiss: 0.06, aiPop: 0.09, aiLob: 0.1, aiSmash: 0.3 },
-  3: { name: 'Pro', aiSpeed: 5.4, aiErr: 0.35, aiMiss: 0.02, aiPop: 0.05, aiLob: 0.16, aiSmash: 0.45 },
+  1: { name: 'Easy', aiSpeed: 3.4, aiErr: 0.9, aiMiss: 0.12, aiPop: 0.14, aiLob: 0.05, aiSmash: 0.15, aiOver: 0 },
+  2: { name: 'Normal', aiSpeed: 4.3, aiErr: 0.6, aiMiss: 0.06, aiPop: 0.09, aiLob: 0.1, aiSmash: 0.3, aiOver: 0 },
+  3: { name: 'Pro', aiSpeed: 5.4, aiErr: 0.35, aiMiss: 0.02, aiPop: 0.05, aiLob: 0.16, aiSmash: 0.45, aiOver: 0.85 },
 };
 let assist = ASSIST[2];
 
@@ -124,7 +139,7 @@ const scene = new THREE.Scene();
 }
 scene.fog = new THREE.Fog(0xc9e2ec, 28, 95);
 
-const camera = new THREE.PerspectiveCamera(POV_FOV, window.innerWidth / window.innerHeight, 0.05, 220);
+const camera = new THREE.PerspectiveCamera(viewWidth.fov, window.innerWidth / window.innerHeight, 0.05, 220);
 camera.position.set(0, 1.6, 6);
 const camLook = new THREE.Vector3(0, 0.5, -1);
 
@@ -702,6 +717,8 @@ function updateControl(dt) {
 const YAW_BINS = 8;
 const PITCH_BINS = 4;
 const SWEEP_TARGET = 24; // of 32 cells
+const SWEEP_TITLE = 'Swing big circles';
+const SWEEP_TEXT = 'Arm straight: high, low, side to side.';
 function startSweep() {
   ctrl.sweeping = true;
   ctrl.armMeasure = null;
@@ -721,7 +738,7 @@ function recordSweep(yaw, pitch) {
   if (Math.round(pct * 20) !== s.lastPct) {
     s.lastPct = Math.round(pct * 20);
     send({ t: 'sweep-progress', pct });
-    setSetup('Swing your arm in big circles', 'Arm straight: high, low, out to the side and across your body.', pct);
+    setSetup(SWEEP_TITLE, SWEEP_TEXT, pct);
   }
   if (pct >= 1) finishSweep();
 }
@@ -758,11 +775,7 @@ function finishSweep() {
   rebuildPlayerRig();
   const coverage = Math.min(1, s.cells.size / SWEEP_TARGET);
   send({ t: 'calib-done', gainYaw: ctrl.gainYaw, gainPitch: ctrl.gainPitch, armLen: ctrl.armLen, measured, coverage });
-  setSetup(
-    'Calibrated!',
-    `Arm ${Math.round(ctrl.armLen * 100)} cm ${measured ? '(measured from your sweep)' : '(from your height)'}. Tilt the paddle up to hold it in front of you, tip it back past straight up to reach above your head, and swing to hit. Tap <b>Play</b> on your phone.`,
-    null
-  );
+  setSetup('All set!', 'Tap <b>Play</b> on your phone.', null);
 }
 
 // ---------------------------------------------------------------- physics
@@ -810,10 +823,12 @@ function solveLob(from, tx, tz, top) {
   return { vx: (tx - from.x) / t, vy, vz: (tz - from.z) / t };
 }
 
-// A smash: hit down into their court as fast as `hSpeed` goes, aimed short (it kicks up and away from
-// them) and only as deep as it takes to clear the net. null when the ball is too low to hit down on.
+// A smash: hit down into the other court as fast as `hSpeed` goes, aimed short (it kicks up and away
+// from them) and only as deep as it takes to clear the net. `shortZ` < 0: into the CPU's court (yours),
+// > 0: into yours (the CPU's). null when the ball is too low to hit down on.
 function solveSmash(from, tx, hSpeed, shortZ) {
-  for (let tz = shortZ; tz >= -(HALF_L - 0.3); tz -= 0.25) {
+  const dir = Math.sign(shortZ);
+  for (let tz = shortZ; Math.abs(tz) <= HALF_L - 0.3; tz += 0.25 * dir) {
     const dx = tx - from.x;
     const dz = tz - from.z;
     const t = Math.hypot(dx, dz) / hSpeed;
@@ -896,6 +911,7 @@ const cpu = {
   plan: null,
   armDir: new THREE.Vector3(-0.35, -0.8, 0.45).normalize(),
   swingT: 0,
+  swingOver: false, // the swing is a smash: the paddle comes down toward you
 };
 cpu.avatar.group.rotation.y = Math.PI;
 const ball = { x: 0, y: 1, z: 4, vx: 0, vy: 0, vz: 0, state: 'hidden' }; // hidden | held | live | dead
@@ -935,6 +951,7 @@ const net = {
   againAt: -Infinity, // guest: when we last asked for a new match
   msg: '', // shown in the online panel, e.g. "No open match with code …"
   msgUntil: 0,
+  joining: 0, // when we asked to join a match (performance.now()), 0 once answered
   link: null, // on the website, the guest's own connection to the host's room, which carries the match
   linkQueue: [], // sent once that connection opens
   joinAsked: (new URLSearchParams(location.search).get('join') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5), // ?join=CODE in the link
@@ -1083,12 +1100,53 @@ function planPlayer() {
   player.plan = plan;
 }
 
-function planCpu() {
+// Pro: where to smash a high ball of yours (a lob, a pop-up) out of the air, before it bounces: above its
+// head, with its feet behind the kitchen, and only where it gets in time. The spot closest to it.
+const _airA = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+function cpuOverhead() {
+  const b = Object.assign(_airA, { x: ball.x, y: ball.y, z: ball.z, vx: ball.vx, vy: ball.vy, vz: ball.vz });
+  const sh = rigA.shoulder;
+  let best = null;
+  let bestCost = Infinity;
+  for (let i = 1; i <= 600; i++) {
+    stepBall(b, DT, _ev);
+    if (_ev.bounce || _ev.fence || b.z < -(HALF_L + 3)) break;
+    if (i % 3) continue;
+    const dy = b.y - sh.y; // relative to its shoulder
+    if (b.y < SMASH_Y * rigA.s || dy <= tableA.foreTop + 0.08 || dy > tableA.overTop + 0.15) continue;
+    // where it stands so its paddle meets the ball (it faces +Z, so its reach is turned round, as in planCpu)
+    const off = reachOffset(tableA, 'over', dy);
+    const sx = clamp(b.x + sh.x + off.x, -5, 5);
+    const sz = b.z + off.z;
+    if (sz > -(KITCHEN + 0.15)) continue; // feet in the kitchen: no volleys there
+    const t = i * DT;
+    const travel = Math.hypot(sx - cpu.pos.x, sz - cpu.pos.z);
+    if (travel / assist.aiSpeed + 0.2 > t) continue; // can't get there in time
+    // close to it, and at a comfortable height for an overhead
+    const cost = travel + 1.5 * Math.abs(dy - tableA.over[10].y);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { contact: new THREE.Vector3(b.x, b.y, b.z), target: new THREE.Vector3(sx, 0, sz) };
+    }
+  }
+  return best;
+}
+
+// air: false = play it off the bounce (a smash it couldn't get to after all)
+function planCpu(air = true) {
   const pr = predict('A', 1.15);
   const miss = rally.smash ? 1 - assist.aiSmash : assist.aiMiss; // a smash mostly gets past it
-  const plan = { contact: pr.contact, target: null, leave: false, whiff: Math.random() < miss };
+  // over: smash it out of the air (Pro), at `contact`
+  const plan = { contact: pr.contact, target: null, leave: false, whiff: Math.random() < miss, over: false };
   if (pr.landing && pr.landing.out && Math.random() > 0.12) plan.leave = true;
-  if (pr.contact && !plan.leave) {
+  // Pro smashes a high ball when it can get under it. Not the serve or the return of serve: those have
+  // to bounce (the two-bounce rule).
+  const over = air && !plan.leave && rally.hits >= 3 && Math.random() < assist.aiOver ? cpuOverhead() : null;
+  if (over) {
+    plan.over = true;
+    plan.contact = over.contact;
+    plan.target = over.target;
+  } else if (pr.contact && !plan.leave) {
     const forehand = pr.contact.x - cpu.pos.x < 0.45; // CPU faces +Z, its forehand is toward -X
     const off = reachOffset(tableA, forehand ? 'fore' : 'back', pr.contact.y - rigA.shoulder.y);
     plan.target = new THREE.Vector3(pr.contact.x + rigA.shoulder.x + off.x, 0, clamp(pr.contact.z + off.z, -10.5, -0.4));
@@ -1359,46 +1417,62 @@ function playerHit(contact, offCenter) {
   toPhone({ t: 'hit', power: smash ? 1 : p, smash });
 }
 
-// the ball you hit back: deep, short (a drop), or high when it gets away from them
-function cpuHit() {
+// Pro's smash of a high ball (see cpuOverhead): down hard into your court, short, mostly away from you
+// and now and then straight at you. null when it can't hit down on it from there.
+function cpuSmash(from) {
+  const away = player.pos.x > 0.3 ? -1 : player.pos.x < -0.3 ? 1 : Math.sign(Math.random() - 0.5);
+  const tx = Math.random() < 0.35 ? player.pos.x : away * rand(1.3, 2.4);
+  return solveSmash(from, clamp(tx + gauss() * assist.aiErr * 0.3, -(HALF_W - 0.2), HALF_W - 0.2), rand(17, 21), rand(2.4, 3.4));
+}
+
+// the ball you hit back: deep, short (a drop), or high when it gets away from them.
+// over: a high ball it got under (Pro), smashed if it can be.
+function cpuHit(over = false) {
   const from = new THREE.Vector3(ball.x, ball.y, ball.z);
-  const atNet = player.pos.z < 4.6; // you've come up the court
-  const hard = Math.hypot(ball.vx, ball.vz) > 14;
-  // A pop-up (a ball you can smash, if you're up the court): more often off your hard shots, always
-  // when it got its paddle on your smash. A lob when you're up at the net.
-  const pop = rally.smash ? 1 : assist.aiPop + (hard ? 0.12 : 0) + (atNet ? 0.05 : 0);
-  const lob = atNet ? assist.aiLob : 0.02;
-  const r = Math.random();
-  let v;
-  if (r < pop) {
-    const tx = clamp(rand(-2.0, 2.0) + gauss() * assist.aiErr * 0.3, -2.9, 2.9);
-    v = solveLob(from, tx, rand(2.6, 4.4) + gauss() * assist.aiErr * 0.3, rand(3.0, 4.2));
-  } else if (r < pop + lob) {
-    v = solveLob(from, rand(-2.2, 2.2) + gauss() * assist.aiErr * 0.3, rand(5.0, 6.2) + gauss() * assist.aiErr * 0.4, rand(4.2, 5.4));
-  } else {
-    const deep = Math.random() < 0.72;
-    let tx = Math.random() < 0.6 ? (player.pos.x > 0 ? rand(-2.7, 0.3) : rand(-0.3, 2.7)) : rand(-2.6, 2.6);
-    let tz = deep ? rand(3.6, 6.2) : rand(0.9, 2.0);
-    let hSpeed = deep ? rand(9, 15) : rand(5, 7);
-    if (deep && atNet && Math.random() < 0.35) {
-      // at your feet: dipping as it reaches you
-      tz = clamp(player.pos.z + rand(-0.4, 0.9), 2.4, 6.2);
-      hSpeed = rand(10, 13);
+  let v = over ? cpuSmash(from) : null;
+  const smash = !!v;
+  if (!v) {
+    const atNet = player.pos.z < 4.6; // you've come up the court
+    const hard = Math.hypot(ball.vx, ball.vz) > 14;
+    // A pop-up (a ball you can smash, if you're up the court): more often off your hard shots, always
+    // when it got its paddle on your smash. A lob when you're up at the net.
+    const pop = rally.smash ? 1 : assist.aiPop + (hard ? 0.12 : 0) + (atNet ? 0.05 : 0);
+    const lob = atNet ? assist.aiLob : 0.02;
+    const r = Math.random();
+    if (r < pop) {
+      const tx = clamp(rand(-2.0, 2.0) + gauss() * assist.aiErr * 0.3, -2.9, 2.9);
+      v = solveLob(from, tx, rand(2.6, 4.4) + gauss() * assist.aiErr * 0.3, rand(3.0, 4.2));
+    } else if (r < pop + lob) {
+      v = solveLob(from, rand(-2.2, 2.2) + gauss() * assist.aiErr * 0.3, rand(5.0, 6.2) + gauss() * assist.aiErr * 0.4, rand(4.2, 5.4));
+    } else {
+      const deep = Math.random() < 0.72;
+      let tx = Math.random() < 0.6 ? (player.pos.x > 0 ? rand(-2.7, 0.3) : rand(-0.3, 2.7)) : rand(-2.6, 2.6);
+      let tz = deep ? rand(3.6, 6.2) : rand(0.9, 2.0);
+      let hSpeed = deep ? rand(9, 15) : rand(5, 7);
+      if (deep && atNet && Math.random() < 0.35) {
+        // at your feet: dipping as it reaches you
+        tz = clamp(player.pos.z + rand(-0.4, 0.9), 2.4, 6.2);
+        hSpeed = rand(10, 13);
+      }
+      tx += gauss() * assist.aiErr * 0.45;
+      tz += gauss() * assist.aiErr * 0.45;
+      v = solveShot(from, tx, tz, hSpeed);
     }
-    tx += gauss() * assist.aiErr * 0.45;
-    tz += gauss() * assist.aiErr * 0.45;
-    v = solveShot(from, tx, tz, hSpeed);
   }
   Object.assign(ball, { vx: v.vx, vy: v.vy, vz: v.vz, state: 'live' });
   rally.lastHitter = 'A';
   rally.bounces = 0;
   rally.hits++;
-  rally.smash = false;
-  trail.material.color.setHex(TRAIL_COLOR);
+  rally.smash = smash;
   cpu.plan = null;
   cpu.swingT = 0.3;
+  cpu.swingOver = smash;
   planPlayer();
-  sfx(440, 0.07, 'square', 0.18);
+  if (smash) smashFx('SMASH!', 'CPU', true);
+  else {
+    trail.material.color.setHex(TRAIL_COLOR);
+    sfx(440, 0.07, 'square', 0.18);
+  }
 }
 
 function cpuServe() {
@@ -1412,16 +1486,19 @@ function cpuServe() {
   rally.hits = 1;
   trail.material.color.setHex(TRAIL_COLOR);
   cpu.swingT = 0.3;
+  cpu.swingOver = false;
   planPlayer();
   sfx(440, 0.07, 'square', 0.18);
 }
 
-// A smash: the big moment. Shake the view, a heavier sound, an orange trail.
+// A smash: the big moment. Shake the view, a heavier sound, an orange trail. theirs: the other side's
+// smash, coming at you: a smaller shake, and the word goes up high, out of the way of the ball.
 const fx = { shake: 0 };
-function smashFx(text, sub = '') {
-  fx.shake = 0.35;
+function smashFx(text, sub = '', theirs = false) {
+  fx.shake = theirs ? 0.2 : 0.35;
   trail.material.color.setHex(0xffa040);
   banner(`<span class="smash">${text}</span>`, sub, 750);
+  $('banner').classList.toggle('theirs', theirs);
   sfx(140, 0.3, 'sawtooth', 0.28);
   sfx(980, 0.09, 'square', 0.22);
 }
@@ -1550,13 +1627,20 @@ function updateCpu(dt) {
   else target = _cpuHome.set(cpu.pos.x * 0.6 + (ball.x || 0) * 0.15, 0, -5.6);
   if (target) moveToward(cpu.pos, target, assist.aiSpeed * dt);
 
-  // hit when the ball arrives at the planned contact
+  // hit when the ball arrives at the planned contact: after it bounces, or a smash before it does
   if (cpu.plan && cpu.plan.contact && !cpu.plan.leave && ball.state === 'live' && rally.lastHitter === 'P' && ball.z < 0) {
     const reachPoint = toWorld(rigA.shoulder, cpu.pos, true, _cpuReach);
     _tmpB.set(ball.x, ball.y, ball.z);
     const dBall = _tmpB.distanceTo(cpu.plan.contact);
     const canReach = _tmpB.distanceTo(reachPoint) < rigA.upper + rigA.fore + rigA.reach + 0.45;
-    if (dBall < 0.35 && rally.bounces >= 1) {
+    if (cpu.plan.over) {
+      // a smash it can't get to after all: it plays the ball off the bounce instead
+      if (rally.bounces > 0 || (dBall < 0.35 && !canReach)) planCpu(false);
+      else if (dBall < 0.35) {
+        if (cpu.plan.whiff) cpu.plan.leave = true;
+        else cpuHit(true);
+      }
+    } else if (dBall < 0.35 && rally.bounces >= 1) {
       if (canReach && !cpu.plan.whiff) cpuHit();
       else cpu.plan.leave = true;
     }
@@ -1569,14 +1653,18 @@ const _cpuQ = new THREE.Quaternion();
 const _cpuSh = new THREE.Vector3();
 function drawCpu(dt) {
   const sh = toWorld(rigA.shoulder, cpu.pos, true, _cpuSh);
-  _cpuWant.set(-0.35, -0.8, 0.45).normalize();
+  // waiting: paddle low in front. Going to smash a high ball: paddle up, cocked back over its head.
+  if (cpu.plan && cpu.plan.over && !cpu.plan.leave) _cpuWant.set(-0.12, 0.93, -0.35).normalize();
+  else _cpuWant.set(-0.35, -0.8, 0.45).normalize();
   if (ball.state === 'live' && rally.lastHitter === 'P' && ball.z < 0) {
     _tmpB.set(ball.x, ball.y, ball.z).sub(sh);
     if (_tmpB.length() < 2.6) _cpuWant.copy(_tmpB).normalize();
   }
   if (cpu.swingT > 0) {
     cpu.swingT -= dt;
-    _cpuWant.set(0.6, 0.35, 0.7).normalize(); // follow-through
+    // follow-through: across and up, or a smash whipped down toward you
+    if (cpu.swingOver) _cpuWant.set(0.4, -0.55, 0.75).normalize();
+    else _cpuWant.set(0.6, 0.35, 0.7).normalize();
   }
   cpu.armDir.lerp(_cpuWant, 1 - Math.exp(-dt * 14)).normalize();
   _cpuLocal.set(-cpu.armDir.x, cpu.armDir.y, -cpu.armDir.z);
@@ -1727,6 +1815,20 @@ function stepZone(dir) {
   setZone(HIT_ZONES[clamp(i + dir, 0, HIT_ZONES.length - 1)]);
 }
 
+// view: Normal .. Widest (see VIEW_WIDTHS). The camera eases into the new width.
+function setViewWidth(w) {
+  if (!w) return;
+  viewWidth = w;
+  localStorage.setItem(VIEW_KEY, w.id);
+  banner(`View: ${w.name}`, '', 900);
+  send({ t: 'view-state', view: w.id });
+}
+function stepViewWidth(dir) {
+  // dir +1 = wider, -1 = narrower
+  const i = VIEW_WIDTHS.indexOf(viewWidth);
+  setViewWidth(VIEW_WIDTHS[clamp(i + dir, 0, VIEW_WIDTHS.length - 1)]);
+}
+
 // ---------------------------------------------------------------- camera
 const _eye = new THREE.Vector3();
 const _want = new THREE.Vector3();
@@ -1737,7 +1839,7 @@ function updateCamera(dt) {
   const pov = phase !== 'setup' && view.mode === 'pov';
   player.avatar.head.visible = !pov;
   player.avatar.cap.visible = !pov;
-  let fov = CHASE_FOV;
+  let fov = CHASE_FOV + (viewWidth.fov - VIEW_WIDTHS[0].fov) * 0.75;
   if (phase === 'setup') {
     // calibration: look over your own shoulder so you can see the arm and the reach you sweep
     const sh = playerShoulderW;
@@ -1777,13 +1879,20 @@ function updateCamera(dt) {
       _toBall.copy(paddleNow).sub(_eye).normalize();
       _want.lerp(_toBall, upW).normalize();
     }
+    // a high ball coming your way (a pop-up to smash, a lob): look up far enough to keep it on screen.
+    // A lower ball is already in view, so the camera does just what it did before.
+    let minPitch = -Infinity;
+    if (ball.state === 'live' && rally.lastHitter === 'A' && ball.z < _eye.z - 0.5) {
+      const elev = Math.atan2(ball.y - _eye.y, Math.hypot(ball.x - _eye.x, ball.z - _eye.z));
+      minPitch = elev - ((viewWidth.fov / 2) * D2R - HIGH_BALL_MARGIN);
+    }
     const yaw = clamp(Math.atan2(_want.x, -_want.z), -55 * D2R, 55 * D2R);
-    const pitch = clamp(Math.asin(clamp(_want.y, -1, 1)), -60 * D2R, 40 * D2R);
+    const pitch = clamp(Math.max(Math.asin(clamp(_want.y, -1, 1)), minPitch), -60 * D2R, 40 * D2R);
     dirFromYawPitch(yaw, pitch, _want);
     lookDir.lerp(_want, 1 - Math.exp(-dt * 8)).normalize();
     camLook.copy(_eye).add(lookDir);
     camera.lookAt(camLook);
-    fov = POV_FOV;
+    fov = viewWidth.fov;
   } else {
     // chase view from behind, kept inside the fence
     const z = Math.min(Math.max(player.pos.z, 4) + 4.6, FENCE_Z - 0.8);
@@ -1811,6 +1920,7 @@ const hide = (id) => $(id).classList.add('hidden');
 let bannerTimer = null;
 function banner(text, sub = '', ms = 1500) {
   const el = $('banner');
+  el.classList.remove('theirs');
   el.innerHTML = `${text}${sub ? `<small>${sub}</small>` : ''}`;
   el.classList.add('show');
   clearTimeout(bannerTimer);
@@ -1858,6 +1968,7 @@ function updateStatus() {
   $('stArm').textContent = `${Math.round(ctrl.armLen * 100)} cm${ctrl.armSource === 'measured' ? ' · measured' : ''}`;
   $('stAssist').textContent = assist.name;
   $('stZone').textContent = zone.name;
+  $('stView').textContent = viewWidth.name;
   $('stGuide').textContent = guide.on ? 'On' : 'Off';
   $('stSwing').textContent = `${Math.round(ctrl.swingPeak * 3.6)} km/h${lastHitSpeed ? ` · last ${Math.round(lastHitSpeed * 3.6)}${lastHitSmash ? ' smash' : ''}` : ''}`;
   $('stCourt').textContent = STANCES[player.stance].name;
@@ -1869,7 +1980,7 @@ function updateStatus() {
     online = `vs ${net.peerName} · ${ping}`;
   }
   $('stNet').textContent = online;
-  $('netPing').textContent = ping ? `· ${ping}` : '';
+  $('netPing').textContent = ping;
   if (net.msg && performance.now() > net.msgUntil) setNetMsg('');
   if (!net.msg) $('netMsg').textContent = onlineHint();
 }
@@ -1940,7 +2051,7 @@ setInterval(() => send({ t: 'ka' }), 30000);
 // goes straight between them. The server only carries the setup ('rtc' messages); until the link opens,
 // or if it can't be made, everything goes through the server as before.
 const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
-const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'ping']);
+const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'ping']);
 const rtc = { pc: null, ch: null, early: [] };
 const rtcOpen = () => rtc.ch?.readyState === 'open';
 function rtcStop() {
@@ -2035,6 +2146,7 @@ function onMessage(m) {
       net.state = 'hosting';
       net.hostId = String(m.id || '').slice(0, 8);
       net.msg = '';
+      netUi.open = true; // the link stays on screen (at the side) once the start screen goes
       renderOnline();
       break;
     case 'mp-paired':
@@ -2045,6 +2157,7 @@ function onMessage(m) {
       if (vsPeer()) endOnline(`${net.peerName} left the match`);
       break;
     case 'mp-error':
+      net.joining = 0;
       setNetMsg(String(m.message || 'Something went wrong.').slice(0, 120));
       break;
     case 'peer':
@@ -2056,23 +2169,27 @@ function onMessage(m) {
       ctrl.hasOrientation = false;
       ctrl.gyroSeen = false;
       hide('lobby');
+      lobbyNote('');
       clearBanner();
       send({ t: 'guide-state', on: guide.on });
       send({ t: 'zone-state', zone: zone.id });
+      send({ t: 'view-state', view: viewWidth.id });
       send({ t: 'stance', n: player.stance });
       if (phase !== 'play') {
         phase = 'setup';
         ball.state = 'hidden';
         show('setup');
-        setSetup('Phone connected', 'Enter your height and paddle hand on your phone.', null);
-      } else banner('Phone reconnected', 'Paddle off? Recenter: ⚙ at the top right of your phone', 2000);
+        setSetup('Phone connected', 'Follow the steps on your phone.', null);
+      } else banner('Phone reconnected', 'Paddle off? Tap ⚙ on your phone, then Recenter', 2000);
       break;
     case 'phone-disconnected':
       rtcStop();
       if (ctrl.source === 'phone') {
         ctrl.source = 'none';
         ctrl.sweeping = false;
-        banner('Phone disconnected', 'Scan the code again to keep playing', 0);
+        // back to the code to scan (with the match link too, if a friend is in it)
+        lobbyStep(net.state !== 'off' ? 'friend' : 'cpu');
+        lobbyNote('Phone disconnected. Scan again to keep playing.');
         show('lobby');
       }
       break;
@@ -2089,20 +2206,20 @@ function onMessage(m) {
       ctrl.hand = m.hand === 'L' ? -1 : 1;
       if (m.heightCm) setPlayerHeight(m.heightCm);
       else rebuildPlayerRig();
-      if (phase === 'setup') setSetup('Point at the screen', 'Hold the phone like a paddle handle, arm straight, top of the phone pointing at this screen, then tap <b>Center</b>.', null);
+      if (phase === 'setup') setSetup('Point at the screen', 'Arm straight, phone like a paddle. Tap <b>Center</b>.', null);
       break;
     case 'center':
       calibrateCenter();
       if (phase === 'setup') {
         reachSphere.visible = true;
-        setSetup('Centered', 'Next: the 360° reach sweep. Tap <b>Start sweep</b> on your phone.', null);
+        setSetup('Centered', 'Next: tap <b>Start</b> and swing big circles.', null);
       } else banner('Recentered', '', 700);
       break;
     case 'sweep':
       if (m.on) {
         reachSphere.visible = true;
         startSweep();
-        setSetup('Swing your arm in big circles', 'Arm straight: high, low, out to the side and across your body.', 0);
+        setSetup(SWEEP_TITLE, SWEEP_TEXT, 0);
       } else finishSweep();
       break;
     case 'arm':
@@ -2122,6 +2239,9 @@ function onMessage(m) {
       break;
     case 'zone': // hit zone size picked on the phone
       setZone(HIT_ZONES.find((z) => z.id === m.zone));
+      break;
+    case 'view': // view width picked on the phone
+      setViewWidth(VIEW_WIDTHS.find((w) => w.id === m.view));
       break;
     case 'step': // a step the phone felt (d: +1 toward the screen, -1 back), or its buttons
       if (Number.isInteger(m.to)) stepCourt(0, m.to);
@@ -2189,7 +2309,7 @@ function waitForPeer() {
   peerSend({ k: 'ready' });
   if (net.role === 'host' && net.peerReady) startOnline();
   else {
-    banner(`Waiting for ${esc(net.peerName)}`, 'The match starts when both paddles are ready', 0);
+    banner(`Waiting for ${esc(net.peerName)}`, 'Starts when both paddles are ready', 0);
     sendScore(`Waiting for ${net.peerName}`);
   }
   renderOnline();
@@ -2217,6 +2337,7 @@ function onPaired(role, name) {
     pendingCall: null,
     lastHeard: performance.now(),
     msg: '',
+    joining: 0,
   });
   // their avatar starts from where the CPU's was
   remPose.dir.set(-cpu.armDir.x, cpu.armDir.y, -cpu.armDir.z);
@@ -2227,7 +2348,8 @@ function onPaired(role, name) {
   sfx(660, 0.15, 'triangle', 0.2);
   netUi.open = false;
   if (phase === 'play') waitForPeer();
-  else banner(`Matched with ${esc(net.peerName)}`, ctrl.source === 'none' ? 'Connect your paddle to start' : 'Finish calibrating, then tap Play', 2600);
+  // (on the start screen it says so there, with the code to scan next)
+  else if ($('lobby').classList.contains('hidden')) banner(`Matched with ${esc(net.peerName)}`, 'Finish calibrating, then tap Play', 2600);
   updateScore();
   renderOnline();
 }
@@ -2236,7 +2358,7 @@ function onPaired(role, name) {
 function endOnline(text = '') {
   const wasPaired = vsPeer();
   closePeerLink();
-  Object.assign(net, { state: 'off', role: null, hostId: null, sentReady: false, peerReady: false, live: false, remote: null, pendingCall: null });
+  Object.assign(net, { state: 'off', role: null, hostId: null, sentReady: false, peerReady: false, live: false, remote: null, pendingCall: null, joining: 0 });
   setNetMsg(text);
   if (wasPaired) {
     rigA = makeRig(1.75, 1, 0.7, CPU_PADDLE_SCALE);
@@ -2359,7 +2481,7 @@ function peerHit(d) {
   rally.smash = d.s === 1;
   net.pendingCall = null;
   player.plan = null;
-  if (rally.smash) smashFx('SMASH!', esc(net.peerName));
+  if (rally.smash) smashFx('SMASH!', esc(net.peerName), true);
   else {
     trail.material.color.setHex(TRAIL_COLOR);
     sfx(440, 0.07, 'square', 0.18);
@@ -2422,34 +2544,35 @@ function setNetMsg(text) {
   renderOnline();
 }
 function onlineHint() {
-  if (net.state === 'hosting') return 'Waiting for someone to join: your name is in their list, or they can type the code.';
+  if (net.joining && performance.now() - net.joining < 8000) return 'Joining…';
   if (!vsPeer()) return '';
-  if (net.live) return match.over ? 'Rematch: R, New match on the phone, or a hard swing.' : 'First to 11, win by 2.';
-  if (!net.sentReady) return ctrl.source === 'none' ? 'Connect your paddle (scan the QR code), or press M to use the mouse.' : 'Finish calibrating, then tap Play on your phone.';
-  return `Waiting for ${net.peerName} to get their paddle ready…`;
+  if (net.live) return match.over ? 'Rematch: R, or swing hard.' : 'First to 11, win by 2.';
+  if (!net.sentReady) return ctrl.source === 'none' ? 'Scan the code with your phone, or press M for the mouse.' : 'Tap Play on your phone when ready.';
+  return `Waiting for ${net.peerName}…`;
 }
 function renderOnline() {
   const el = $('online');
   const atLobby = !$('lobby').classList.contains('hidden');
+  // in the start screen's "A friend" step while it shows, at the side (O, or while hosting) once it's gone
+  const home = atLobby ? $('friendSlot') : document.body;
+  if (el.parentElement !== home) home.appendChild(el);
   el.classList.toggle('docked', atLobby);
   el.classList.toggle('hidden', !atLobby && !netUi.open);
   $('netIdle').classList.toggle('hidden', net.state !== 'off');
   $('netHosting').classList.toggle('hidden', net.state !== 'hosting');
   $('netPaired').classList.toggle('hidden', net.state !== 'paired');
-  $('netListWrap').classList.toggle('hidden', net.state === 'paired');
+  $('netListWrap').classList.toggle('hidden', net.state !== 'off');
   $('netHostId').textContent = net.hostId || '';
   $('netPeer').textContent = net.peerName;
   // while hosting: a link that opens the game and joins this match straight away
-  const hosting = net.state === 'hosting' && !!net.hostId;
-  $('netShareK').textContent = hosting ? 'Send a friend this link:' : 'Other desktops open the game at';
-  $('netShare').textContent = (hosting ? joinLink(net.hostId) : net.shareUrl) || '…';
-  $('netShare').parentElement.classList.toggle('hosting', hosting);
+  $('netShare').textContent = (net.hostId && joinLink(net.hostId)) || '…';
   $('netMsg').textContent = net.msg || onlineHint();
   $('netMsg').classList.toggle('err', !!net.msg);
   const list = net.list.filter((x) => x.id !== net.hostId);
   $('netList').innerHTML = list.length
     ? list.map((x) => `<li><span>${esc(x.name)}</span><button data-join="${x.id}">Join</button></li>`).join('')
-    : '<li class="none">No open matches yet. Host one, or ask a friend to.</li>';
+    : '<li class="none">None right now. Host one!</li>';
+  renderLobby();
 }
 function joinLink(id) {
   try {
@@ -2467,8 +2590,88 @@ function joinMatch(id) {
     return;
   }
   net.msg = '';
+  net.joining = performance.now();
   send({ t: 'mp-join', id: code, name: net.name });
+  renderOnline();
 }
+
+// ---- the start screen
+// One thing at a time: who to play (the computer, or a friend online), then the code to scan with the
+// phone. The steps along the top (Pick, Scan, Swing) show how it works and where you are. A friend found,
+// or being waited for, means the friend step whatever was picked. /play?vs=cpu|friend (the home page's
+// buttons) and /play?join=CODE (a friend's link) skip the first step.
+const lobby = { step: 'pick' }; // pick | cpu | friend
+function lobbyStep(step) {
+  lobby.step = step;
+  lobbyNote('');
+  renderLobby();
+}
+function lobbyNote(text) {
+  $('lobbyNote').textContent = text;
+  $('lobbyNote').classList.toggle('hidden', !text);
+}
+function renderLobby() {
+  const el = $('lobby');
+  if (net.state !== 'off') lobby.step = 'friend';
+  el.dataset.step = lobby.step;
+  el.dataset.net = net.state;
+  // 1 Pick (who; for a friend, host or join too), 2 Scan, 3 Swing (on the court, once the phone is set up)
+  const at = lobby.step === 'pick' || (lobby.step === 'friend' && net.state === 'off') ? 1 : 2;
+  for (const li of el.querySelectorAll('.steps li[data-s]')) {
+    li.classList.toggle('on', Number(li.dataset.s) === at);
+    li.classList.toggle('done', Number(li.dataset.s) < at);
+  }
+  $('friendTitle').innerHTML =
+    net.state === 'hosting'
+      ? '<span class="num">1</span>Send your friend this link'
+      : vsPeer()
+        ? `<span class="num">✓</span>Matched with ${esc(net.peerName)}`
+        : 'Play a friend';
+  $('lobbyBack').textContent = vsPeer() ? '← Leave match' : '← Back';
+}
+// CPU level: the buttons by the code, or keys 1 2 3
+function setLevel(n) {
+  if (!ASSIST[n]) return;
+  assist = ASSIST[n];
+  for (const b of document.querySelectorAll('#levelSeg button')) b.classList.toggle('sel', Number(b.dataset.level) === Number(n));
+}
+// no phone: play with the mouse (or M)
+function useMouse() {
+  if (ctrl.source === 'phone' || (vsPeer() && net.sentReady)) return;
+  ctrl.source = 'mouse';
+  hide('lobby');
+  newMatch();
+  if (!vsPeer()) banner('Mouse mode', 'Sweep the mouse through the ball to hit', 1800);
+}
+{
+  // the page set the first step already (from the link, before this script loaded)
+  const first = $('lobby').dataset.step;
+  if (['pick', 'cpu', 'friend'].includes(first)) lobby.step = first;
+  if (net.joinAsked) lobby.step = 'friend';
+  const q = new URLSearchParams(location.search);
+  const vs = q.get('vs');
+  if (vs != null) {
+    q.delete('vs');
+    const rest = q.toString();
+    history.replaceState(null, '', location.pathname + (rest ? `?${rest}` : ''));
+  }
+  $('pickCpu').addEventListener('click', () => lobbyStep('cpu'));
+  $('pickFriend').addEventListener('click', () => lobbyStep('friend'));
+  $('lobbyBack').addEventListener('click', () => {
+    if (net.state === 'off') return lobbyStep('pick');
+    // in a match, or hosting one: leave it, back to host or join
+    send({ t: 'mp-leave' });
+    netUi.open = false;
+    endOnline(vsPeer() ? 'You left the match' : '');
+  });
+  $('useMouse').addEventListener('click', useMouse);
+  $('levelSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-level]');
+    if (b) setLevel(Number(b.dataset.level));
+  });
+  renderLobby();
+}
+
 {
   const nameEl = $('netName');
   nameEl.value = net.name;
@@ -2489,6 +2692,7 @@ function joinMatch(id) {
   });
   $('netCancel').addEventListener('click', () => {
     send({ t: 'mp-leave' });
+    netUi.open = false;
     endOnline();
   });
   $('netLeave').addEventListener('click', () => {
@@ -2503,13 +2707,19 @@ function joinMatch(id) {
     const b = e.target.closest('button[data-join]');
     if (b) joinMatch(b.dataset.join);
   });
+  let copiedTimer = null;
   $('netCopy').addEventListener('click', () => {
+    const btn = $('netCopy');
     const text = $('netShare').textContent;
     const selectIt = () => getSelection().selectAllChildren($('netShare'));
     if (!navigator.clipboard) return selectIt(); // a page on plain http (another desktop on your Wi-Fi)
-    navigator.clipboard.writeText(text).then(() => setNetMsg('Copied. Send it to your friend.'), selectIt);
+    navigator.clipboard.writeText(text).then(() => {
+      btn.textContent = 'Copied ✓';
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (btn.textContent = 'Copy link'), 1800);
+    }, selectIt);
   });
-  // under the lobby card while the lobby shows, at the side (O) during a match
+  // in the start screen while it shows, at the side (O) during a match
   new MutationObserver(renderOnline).observe($('lobby'), { attributes: true, attributeFilter: ['class'] });
   renderOnline();
 }
@@ -2522,7 +2732,7 @@ window.addEventListener('keydown', (e) => {
   }
   const k = e.key.toLowerCase();
   if (ASSIST[k]) {
-    assist = ASSIST[k];
+    setLevel(Number(k));
     banner(`CPU: ${assist.name}`, '', 800);
   } else if (k === 'h') {
     setZone(HIT_ZONES[(HIT_ZONES.indexOf(zone) + 1) % HIT_ZONES.length]); // cycle: smaller, then back to Large
@@ -2533,13 +2743,10 @@ window.addEventListener('keydown', (e) => {
   } else if (k === 'v') {
     view.mode = view.mode === 'pov' ? 'chase' : 'pov';
     banner(view.mode === 'pov' ? 'First-person view' : 'Chase view', '', 800);
+  } else if (k === '[' || k === ']') {
+    stepViewWidth(k === ']' ? 1 : -1);
   } else if (k === 'm') {
-    if (ctrl.source !== 'phone' && !(vsPeer() && net.sentReady)) {
-      ctrl.source = 'mouse';
-      hide('lobby');
-      newMatch();
-      if (!vsPeer()) banner('Mouse mode', 'Move the mouse quickly through the ball to swing', 1800);
-    }
+    useMouse();
   } else if (k === 'r') {
     if (ctrl.source !== 'none') newMatch();
   } else if (k === 'g') {
@@ -2656,7 +2863,7 @@ window.__game = {
   planPlayer,
   predict,
   armPose: (d, lift = null) => armPose(d, rigP, ctrl.extend, { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 }, lift),
-  setAssist: (n) => (assist = ASSIST[n]),
+  setAssist: (n) => setLevel(n),
   get assist() {
     return assist;
   },
@@ -2664,6 +2871,11 @@ window.__game = {
     return zone;
   },
   setZone: (id) => setZone(HIT_ZONES.find((z) => z.id === id)),
+  setView: (id) => setViewWidth(VIEW_WIDTHS.find((w) => w.id === id)),
+  get viewWidth() {
+    return viewWidth;
+  },
+  lookDir,
   guide,
   setGuide,
   paddleNow,

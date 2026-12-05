@@ -48,7 +48,7 @@
     .seg { display: flex; background: rgba(255,255,255,0.08); border-radius: 14px; padding: 4px; }
     .seg button { background: transparent; color: var(--paper); font-size: 16px; padding: 12px; border-radius: 10px; }
     .seg button.sel { background: var(--paper); color: var(--ink); }
-    #zoneSeg button { font-size: 14px; padding: 10px 4px; }
+    #zoneSeg button, #viewSeg button { font-size: 14px; padding: 10px 4px; }
     input[type=range] { width: 100%; accent-color: var(--accent); height: 34px; }
     .big { font-size: 44px; font-weight: 800; text-align: center; }
     .big small { font-size: 16px; font-weight: 600; color: var(--muted); display: block; }
@@ -58,8 +58,17 @@
     .ring { width: 170px; height: 170px; margin: 0 auto; position: relative; }
     .ring svg { transform: rotate(-90deg); }
     .ring .pct { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 36px; font-weight: 800; }
-    .phoneIcon { width: 62px; height: 110px; border: 4px solid var(--paper); border-radius: 12px; margin: 6px auto; position: relative; }
-    .phoneIcon::after { content: '▲ screen'; position: absolute; top: -26px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--accent); white-space: nowrap; }
+    /* setup: where you are in it, a picture of what to do */
+    .prog { display: flex; gap: 6px; }
+    .prog i { flex: 1; height: 6px; border-radius: 3px; background: rgba(255,255,255,0.14); }
+    .prog i.on { background: var(--accent); }
+    .pic { display: block; width: min(64%, 220px); height: auto; margin: 0 auto; }
+    .howto { display: flex; flex-direction: column; gap: 10px; }
+    .howto div { display: flex; align-items: center; gap: 14px; background: rgba(255,255,255,0.06); border-radius: 16px; padding: 12px 14px; }
+    .howto svg { width: 34px; height: 34px; flex: none; fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+    .howto svg.fill { fill: var(--accent); stroke: none; width: 30px; height: 30px; margin: 0 2px; }
+    .howto span { color: var(--muted); font-size: 14px; line-height: 1.35; }
+    .howto b { display: block; color: var(--paper); font-size: 17px; }
     #score { display: flex; justify-content: center; gap: 26px; font-size: 44px; font-weight: 800; font-variant-numeric: tabular-nums; }
     #score .you { color: var(--accent); }
     #score label { display: block; font-size: 12px; letter-spacing: 0.15em; color: var(--muted); text-align: center; font-weight: 700; }
@@ -100,45 +109,70 @@
   <!-- 0: start -->
   <section class="step on" id="s-start">
     <h1>Phone <span>Pickleball</span></h1>
-    <p>Your phone becomes the paddle. Hold it like a paddle handle and swing at the ball on the big screen.</p>
+    <p>Your phone is the paddle.</p>
+    <!-- the phone swung, the ball away -->
+    <svg class="pic" viewBox="0 0 200 140" aria-hidden="true">
+      <defs>
+        <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ff7a1a" stop-opacity="0.4" />
+          <stop offset="1" stop-color="#ff7a1a" stop-opacity="0" />
+        </linearGradient>
+      </defs>
+      <path d="M46 124A82 82 0 0 1 66 42" fill="none" stroke="#ff7a1a" stroke-width="4" stroke-linecap="round" opacity="0.55" />
+      <path d="M28 128A104 104 0 0 1 54 30" fill="none" stroke="#ff7a1a" stroke-width="3" stroke-linecap="round" opacity="0.3" />
+      <g transform="rotate(-22 100 80)">
+        <rect x="76" y="30" width="48" height="90" rx="10" fill="#0b1d2a" stroke="#f6f3ea" stroke-width="3" />
+        <rect x="82" y="38" width="36" height="74" rx="5" fill="url(#glow)" />
+      </g>
+      <path d="M126 60Q146 26 166 34" fill="none" stroke="rgba(246,243,234,0.55)" stroke-width="2.5" stroke-dasharray="3 7" stroke-linecap="round" />
+      <circle cx="171" cy="37" r="10" fill="#e9e15a" />
+    </svg>
     <div class="card" id="codeCard" style="display:none">
-      <p style="margin-bottom:8px">Enter the game code shown on the monitor</p>
+      <p style="margin-bottom:8px">Code on the big screen</p>
       <input id="codeInput" maxlength="4" autocapitalize="characters" style="width:100%;font-size:28px;letter-spacing:0.3em;text-align:center;padding:12px;border-radius:12px;border:0;text-transform:uppercase" />
     </div>
-    <p style="font-size:14px">Tip: turn on rotation lock and hold the phone firmly. A wrist strap helps.</p>
+    <p style="font-size:14px">Tip: rotation lock on, grip it tight.</p>
     <div class="err" id="startErr"></div>
     <button id="startBtn">Connect paddle</button>
   </section>
 
   <!-- 1: body -->
   <section class="step" id="s-body">
-    <div class="num">Step 1 of 3 · Your arm</div>
+    <div class="prog" role="img" aria-label="Step 1 of 3"><i class="on"></i><i></i><i></i></div>
     <h1>How tall are you?</h1>
-    <p>We use your height to work out your arm length, so the paddle on screen reaches as far as you do.</p>
+    <p>It sets your reach.</p>
     <div class="big"><span id="hVal">170 cm</span><small id="armVal">Arm ≈ 68 cm</small></div>
     <input type="range" id="height" min="120" max="210" value="170" />
     <div class="seg" id="handSeg">
-      <button data-hand="L">Left-handed</button>
-      <button data-hand="R" class="sel">Right-handed</button>
+      <button data-hand="L">Left hand</button>
+      <button data-hand="R" class="sel">Right hand</button>
     </div>
     <button id="bodyNext">Next</button>
   </section>
 
   <!-- 2: center -->
   <section class="step" id="s-center">
-    <div class="num">Step 2 of 3 · Aim</div>
+    <div class="prog" role="img" aria-label="Step 2 of 3"><i class="on"></i><i class="on"></i><i></i></div>
     <h1>Point at the screen</h1>
-    <p>Stand where you'll play. Hold the phone like a paddle handle (handshake grip), arm straight, with the <b>top of the phone pointing at the monitor</b>.</p>
-    <div class="phoneIcon"></div>
+    <p>Arm straight, top of the phone toward the screen.</p>
+    <!-- the top of the phone, aimed at the screen -->
+    <svg class="pic" viewBox="0 0 200 170" aria-hidden="true">
+      <rect x="40" y="6" width="120" height="66" rx="8" fill="#10263a" stroke="rgba(246,243,234,0.55)" stroke-width="3" />
+      <rect x="49" y="15" width="102" height="48" rx="4" fill="#14402f" />
+      <path d="M100 102V54" stroke="#ff7a1a" stroke-width="3" stroke-dasharray="3 7" stroke-linecap="round" />
+      <circle cx="100" cy="39" r="11" fill="none" stroke="#ff7a1a" stroke-width="3" />
+      <circle cx="100" cy="39" r="3.5" fill="#ff7a1a" />
+      <rect x="80" y="106" width="40" height="60" rx="8" fill="#0b1d2a" stroke="#f6f3ea" stroke-width="3" />
+      <path d="M93 113h14" stroke="#f6f3ea" stroke-width="3" stroke-linecap="round" />
+    </svg>
     <button id="centerBtn">Center</button>
   </section>
 
   <!-- 3: sweep -->
   <section class="step" id="s-sweep">
-    <div class="num">Step 3 of 3 · 360° reach</div>
+    <div class="prog" role="img" aria-label="Step 3 of 3"><i class="on"></i><i class="on"></i><i class="on"></i></div>
     <h1>Swing big circles</h1>
-    <p>Keep your arm straight and swing steady circles, about one per second: high, low, out to the side and across your body. This measures your arm. Watch your reach fill in on the monitor.</p>
-    <p style="font-size:13px">Grip the phone tightly and give yourself room.</p>
+    <p>Arm straight: high, low, side to side. Grip tight!</p>
     <div class="ring">
       <svg width="170" height="170" viewBox="0 0 170 170">
         <circle cx="85" cy="85" r="74" stroke="rgba(255,255,255,0.12)" stroke-width="14" fill="none" />
@@ -147,17 +181,39 @@
       <div class="pct" id="ringPct">0%</div>
     </div>
     <p id="armMeasure" style="text-align:center;font-size:14px">Arm: waiting for motion…</p>
-    <button id="sweepBtn">Start sweep</button>
-    <button class="ghost" id="sweepDone" style="display:none">I'm done</button>
+    <button id="sweepBtn">Start</button>
+    <button class="ghost" id="sweepDone" style="display:none">Done</button>
   </section>
 
   <!-- 4: ready -->
   <section class="step" id="s-ready">
-    <div class="num">All set</div>
-    <h1>Calibrated</h1>
-    <p id="calibSummary">Your paddle is synced.</p>
+    <h1>You're set!</h1>
+    <div class="howto">
+      <div>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14" y="4" width="12" height="21" rx="3" transform="rotate(20 20 14.5)" /><path d="M3 11h6M2 16h7M4 21h5" /></svg>
+        <span><b>Swing to hit</b>Faster = harder</span>
+      </div>
+      <div>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4v24M9 11l7-7 7 7M9 21l7 7 7-7" /></svg>
+        <span><b>Swipe to move</b>Up toward the net, down back</span>
+      </div>
+      <div>
+        <svg class="fill" viewBox="0 0 24 24" aria-hidden="true">
+          <mask id="gearHole2"><rect width="24" height="24" fill="#fff" /><circle cx="12" cy="12" r="3.2" fill="#000" /></mask>
+          <g mask="url(#gearHole2)">
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" />
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" transform="rotate(45 12 12)" />
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" transform="rotate(90 12 12)" />
+            <rect x="10" y="1.5" width="4" height="21" rx="1.2" transform="rotate(135 12 12)" />
+            <circle cx="12" cy="12" r="7.2" />
+          </g>
+        </svg>
+        <span><b>Settings, top right</b>Recenter, score and more</span>
+      </div>
+    </div>
+    <p id="calibSummary" style="font-size:13px;text-align:center"></p>
     <button id="playBtn">Play</button>
-    <button class="ghost" id="redoBtn">Redo calibration</button>
+    <button class="ghost" id="redoBtn">Redo setup</button>
   </section>
 
   <!-- 5: play: only the swipe controls. A swipe anywhere on this screen moves you; the ladder shows where you are -->
@@ -194,18 +250,27 @@
       </div>
       <div id="msg"></div>
     </div>
-    <button id="recenter">Recenter<small>point the phone at the screen, then tap</small></button>
+    <button id="recenter">Recenter<small>point at the screen, then tap</small></button>
     <div>
-      <p style="font-size:12px;margin-bottom:4px">Swing (shows the motion sensors work)</p>
+      <p style="font-size:13px;margin-bottom:6px">View: wider shows more above you (high balls)</p>
+      <div class="seg" id="viewSeg">
+        <button data-view="normal" class="sel">Normal</button>
+        <button data-view="wide">Wide</button>
+        <button data-view="wider">Wider</button>
+        <button data-view="widest">Widest</button>
+      </div>
+    </div>
+    <div>
+      <p style="font-size:12px;margin-bottom:4px">Swing meter</p>
       <div class="meter"><i id="meter"></i></div>
     </div>
     <div>
       <button class="ghost" id="stepTrackBtn">Step tracking: On</button>
-      <p style="font-size:12px;margin-top:6px">With step tracking on, a real step toward the screen (paddle held still) also moves you up the court.</p>
+      <p style="font-size:12px;margin-top:6px">A real step toward the screen moves you up too.</p>
       <p id="stepInfo"></p>
     </div>
     <div>
-      <p style="font-size:13px;margin-bottom:6px">Hit zone: how close your swing must pass the ball</p>
+      <p style="font-size:13px;margin-bottom:6px">Hit zone: how close to the ball you must swing</p>
       <div class="seg" id="zoneSeg">
         <button data-zone="large">Large</button>
         <button data-zone="normal" class="sel">Normal</button>
@@ -220,8 +285,9 @@
     </div>
     <div>
       <p class="num" style="margin-bottom:6px">How to play</p>
-      <p style="font-size:13px">Tilt the paddle up (even straight up) to hold it in front of you. Tip it back past straight up to reach above your head. Point it out or down to reach. Swing to hit: a still paddle lets the ball through.</p>
-      <p style="font-size:13px;margin-top:8px">Court: swipe your thumb up the play screen to move up (twice: the net), down to move back. Up at the net you volley, and a high ball is a smash: paddle up, then swing down hard.</p>
+      <p style="font-size:13px">Swing to hit: a still paddle lets the ball through. Faster is harder; screen to the sky lobs.</p>
+      <p style="font-size:13px;margin-top:6px">Paddle up to reach high, tipped back to reach over your head.</p>
+      <p style="font-size:13px;margin-top:6px">At the net, smash high balls: paddle up, swing down hard.</p>
     </div>
     <p style="font-size:12px;text-align:center">Game <b id="sheetCode">----</b> · <span id="lat">measuring latency…</span></p>
     <button id="sheetDone">Done</button>

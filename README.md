@@ -6,25 +6,28 @@ The monitor runs the court. Your phone is the paddle.
 
 ## Play on the website
 
-1. On a computer (or a smart TV's browser), open the site and press **Play**.
-2. Scan the QR code on the screen with your phone. No app, no sign-up, no certificate warning, and any network works. With the phone on the **same Wi-Fi** as the screen, the paddle talks to the screen directly, which is quickest.
-3. Calibrate on the phone: height and hand, then **Center**, then the **360° sweep**.
+The start screen goes one step at a time, with **Pick → Scan → Swing** along the top:
+
+1. On a computer (or a smart TV's browser), open the site and pick **Play the computer** or **Play a friend** (the game page asks the same: **Computer** or **A friend**).
+2. Scan the QR code on the screen with your phone. No app, no sign-up, no certificate warning, and any network works. With the phone on the **same Wi-Fi** as the screen, the paddle talks to the screen directly, which is quickest. The CPU level (Easy, Normal, Pro) is next to the code.
+3. Set up on the phone, three short steps with a progress bar: your height and hand, **Center** (point at the screen), then **Start** and swing big circles.
 4. Tap **Play**.
 
 While you play, the phone shows only the court: swipe up to move up, swipe down to move back, and the Net / Mid / Baseline ladder shows where you are. Everything else is behind the small **⚙** at the top right: Recenter, the score, step tracking, hit zone, hit guide, New match and Recalibrate.
 
-No phone? Press **M** on the monitor to play with the mouse.
+No phone? Click **No phone? Use the mouse** on the start screen, or press **M**.
+
+Links: `/play?vs=cpu` and `/play?vs=friend` open the game at that choice (the home page's buttons use them), `/play?join=CODE` joins a friend's match.
 
 ## Play a friend online
 
 Two people, each at their own computer with their own phone (or the mouse), play each other from anywhere.
 
-1. Both open the site and press **Play**.
-2. One player types a name, clicks **Host a match**, then **Copy** and sends the link. The friend opens the link and joins. Or the friend clicks **Join** next to that name under **Open matches**, or types the 5-character match code.
-3. Each player connects a paddle as usual: scan the QR code on **your own** screen, calibrate, tap **Play**. Or press **M** for the mouse. The match starts once both are ready, and the host serves first.
-4. **R**, or **New match** in the phone's **⚙** Settings, starts a rematch. **Leave match** ends it and you're back to playing the CPU.
+1. One player picks **A friend**, clicks **Host a match**, then **Copy link** and sends it. The friend opens the link and is matched straight away. Or the friend picks **A friend** too and clicks **Join** next to the host's name under **Open matches**, or types the 5-character match code.
+2. Each player connects a paddle as usual: scan the QR code on **your own** screen (step 2, under the link), set up, tap **Play**. Or **Use the mouse**. The match starts once both are ready, and the host serves first.
+3. **R**, or **New match** in the phone's **⚙** Settings, starts a rematch. **← Leave match** on the start screen, or **Leave** in the online panel, ends it and you're back to playing the CPU. **← Back** while hosting stops hosting.
 
-During a match, **O** shows or hides the online panel. The score shows your opponent's name, and the status panel shows the delay to them.
+While you host, the link stays at the side of the screen after the start screen closes (you can warm up against the CPU while you wait). During a match, **O** shows or hides the online panel. The score shows your opponent's name, and the status panel shows the delay to them.
 
 Each desktop runs the rally itself. Whoever hits the ball sends where it's going, and the player it's heading to makes the call (in, out, net, missed). A friend far away only delays when you see their shot, never your own swing.
 
@@ -42,7 +45,7 @@ npm start
 3. The phone page uses this computer's own self-signed certificate. Tap **Advanced → Proceed** once.
 4. Calibrate and play as above.
 
-For an online match here, the other desktop opens the address shown at the bottom of the **Play online** panel, for example http://192.168.x.x:3000. It has to be on the same network.
+For an online match here, host one and send the link (for example http://192.168.x.x:3000/?join=AB12C). The other desktop has to be on the same network.
 
 ## The website (Cloudflare)
 
@@ -75,7 +78,8 @@ The site runs on Cloudflare Workers, on its free plan. The pages are plain files
 | Lob | Turn the screen toward the sky at contact |
 | Recenter | Tap **⚙** on the phone, point it at the screen, tap **Recenter** (fixes drift). You're straight back on the court |
 | Camera | **V** on the monitor: first person (default) or chase view |
-| CPU level | Keys 1, 2, 3 on the monitor (easy / normal / pro): how fast and accurate the opponent is. The CPU also pops some balls up (your smash chances; most on easy), lobs you when you come to the net (most on pro), hits at your feet when you're up close, and now and then gets its paddle on a smash and pops it back up (more often on pro) |
+| View | How much the camera takes in: pick **Normal / Wide / Wider / Widest** (66° / 74° / 82° / 90° top to bottom) in the phone's **⚙** Settings, or press **[** / **]** on the monitor. It's remembered. Wider shows more above you and to the sides, with everything a little smaller. In any view, the first-person camera looks up when a high ball (a smash chance, a lob) comes, to keep it on screen |
+| CPU level | **Easy / Normal / Pro** next to the QR code, or keys 1, 2, 3 on the monitor: how fast and accurate the opponent is. The CPU also pops some balls up (your smash chances; most on easy), lobs you when you come to the net (most on pro), hits at your feet when you're up close, and now and then gets its paddle on a smash and pops it back up (more often on pro). **Pro smashes too:** most of your lobs and other high balls it gets under, out of the air (never the serve or the return, which must bounce), hits down hard and short into your court at around 60–80 km/h, mostly away from you and sometimes straight at you. **SMASH!** flashes up under the score, out of the ball's way |
 | New match | **R** on the monitor or **New match** in the phone's **⚙** Settings |
 | Online | **O** on the monitor: host, join or leave a match against another desktop (see above) |
 

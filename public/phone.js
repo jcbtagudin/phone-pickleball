@@ -221,16 +221,7 @@
       }
       case 'calib-done': {
         armAcc = null;
-        const src = m.measured
-          ? `measured from your swing (${Math.round(m.measured * 100)} cm)`
-          : 'estimated from your height (swing a little faster next time to measure it)';
-        $('calibSummary').textContent =
-          `Arm length ${Math.round(m.armLen * 100)} cm, ${src}. Reach coverage ${Math.round(m.coverage * 100)}%. ` +
-          'Tilt the paddle up (even straight up) to hold it in front of you, tip it back past straight up to reach above your head, ' +
-          'point it out or down to reach far. Swing to hit: a still paddle lets the ball through. ' +
-          'Swing speed sets power; turn the screen to the sky to lob. Smash high balls: paddle up, then swing down hard. ' +
-          'The hit guide on the monitor shows where and when to hit. While you play, the phone shows just the court: ' +
-          'swipe your thumb up to move up (twice: the net), down to move back. Recenter, the score and the rest are behind ⚙ at the top right.';
+        $('calibSummary').textContent = `Arm ${Math.round(m.armLen * 100)} cm · ${m.measured ? 'measured' : 'from your height'}`;
         go('ready');
         break;
       }
@@ -243,6 +234,9 @@
         break;
       case 'guide-state':
         $('guideBtn').textContent = `Hit guide: ${m.on ? 'On' : 'Off'}`;
+        break;
+      case 'view-state':
+        showView(m.view);
         break;
       case 'zone-state':
         showZone(m.zone);
@@ -710,6 +704,18 @@
     b.addEventListener('click', () => {
       showZone(b.dataset.zone);
       send({ t: 'zone', zone: b.dataset.zone });
+    })
+  );
+
+  // view: how much the monitor's first-person camera takes in; the monitor keeps it and replies with view-state
+  const viewBtns = document.querySelectorAll('#viewSeg button');
+  function showView(id) {
+    viewBtns.forEach((x) => x.classList.toggle('sel', x.dataset.view === id));
+  }
+  viewBtns.forEach((b) =>
+    b.addEventListener('click', () => {
+      showView(b.dataset.view);
+      send({ t: 'view', view: b.dataset.view });
     })
   );
 })();
