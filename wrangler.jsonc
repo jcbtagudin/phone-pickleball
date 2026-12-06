@@ -4,6 +4,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "phone-pickleball",
   "main": "worker/index.js",
+  // The root johntagudin.com is the personal site (on Vercel), so the game gets its own subdomain.
+  "routes": [{ "pattern": "pickleball.johntagudin.com", "custom_domain": true }],
   "compatibility_date": "2026-12-01",
   "build": { "command": "node scripts/build-site.mjs", "watch_dir": ["public", "scripts"] },
   "assets": {

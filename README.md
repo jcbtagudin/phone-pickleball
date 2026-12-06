@@ -59,7 +59,7 @@ The site runs on Cloudflare Workers, on its free plan. The pages are plain files
 - **Try the website version locally:** `npm run web`, then open http://localhost:8787.
 - **Free plan:** Cloudflare allows 100,000 requests a day. The pages themselves are free. What counts is game traffic through the server, where 20 messages make one request. A phone on the same Wi-Fi as its screen sends almost nothing through it (it talks to the screen directly). An online match sends about 70 messages a second, about 12,600 requests an hour, and so does a phone that can't link directly (on mobile data, for example). So the free plan covers about 7 hours a day of online matches. Past the limit the game server stops until the count resets at midnight UTC. Cloudflare's Workers Paid plan ($5 a month) raises it to millions.
 - **Your own domain:** Cloudflare dashboard → **Workers & Pages** → **phone-pickleball** → **Settings** → **Domains & Routes** → **Add** → **Custom domain** (the domain has to be on your Cloudflare account). The game hands out phone and share links on whatever address it was opened on.
-- The `.workers.dev` address comes from your account's workers.dev subdomain, shared by all your Workers.
+- This copy runs at `pickleball.johntagudin.com`, set by `routes` in `wrangler.jsonc`; `account_id` there picks the Cloudflare account. With a custom domain set, the `.workers.dev` address is off unless you add `"workers_dev": true`.
 
 ## Controls
 
