@@ -15,6 +15,8 @@ The start screen goes one step at a time, with **Pick → Scan → Swing** along
 
 While you play, the phone shows only the court: swipe up to move up, swipe down to move back, and the Net / Mid / Baseline ladder shows where you are. Everything else is behind the small **⚙** at the top right: Recenter, the score, step tracking, hit zone, hit guide, New match and Recalibrate.
 
+**The match pauses when your phone drops out:** its connection closes, or it sends no paddle readings for 2.5 seconds (the screen went off, or another app came to the front). The point being played is cancelled and played again from the same serve, the score stays, and no one serves until the phone is back. Wake it up, or let it reconnect by itself, and the monitor says **Back on!** (the CPU waits 3 seconds before serving). If the connection closed, the monitor shows the code to scan with "Match paused". A phone that opened the page again goes through the setup and taps **Play**. Against the computer, **No phone? Use the mouse** also carries on.
+
 No phone? Click **No phone? Use the mouse** on the start screen, or press **M**.
 
 Links: `/play?vs=cpu` and `/play?vs=friend` open the game at that choice (the home page's buttons use them), `/play?join=CODE` joins a friend's match.
@@ -30,6 +32,8 @@ Two people, each at their own computer with their own phone (or the mouse), play
 While you host, the link stays at the side of the screen after the start screen closes (you can warm up against the CPU while you wait). During a match, **O** shows or hides the online panel. The score shows your opponent's name, and the status panel shows the delay to them.
 
 Each desktop runs the rally itself. Whoever hits the ball sends where it's going, and the player it's heading to makes the call (in, out, net, missed). A friend far away only delays when you see their shot, never your own swing.
+
+If either phone drops out, both screens pause (the other one says "Waiting for Ann's phone") and the match carries on when it's back, as above.
 
 ## Run it on your own computer
 
@@ -117,6 +121,7 @@ A phone only reports its rotation accurately, not its position. The game turns r
 - **Paddle drifts sideways over time:** tap **⚙** on the phone, then **Recenter** while pointing at the screen.
 - **Steps not counted:** step firmly with the paddle held steady in front of you (not mid-swing), then stop for a moment. Recenter (**⚙**) while pointing at the screen, since that sets which way is forward.
 - **Swiped, but your player didn't move up yet:** the ball on its way has to bounce first (the monitor says "after this shot"), or you're about to serve ("after your serve"). The ladder on the phone already shows your new spot, and you move as soon as the shot is played.
+- **The match paused by itself:** the phone stopped sending for a moment: its screen went off, another app came to the front, or it lost its connection. Wake it up (or scan the code again if the monitor shows it) and the point is played again.
 - **Laggy paddle on the website:** put the phone on the same Wi-Fi as the screen. The delay in the phone's **⚙** Settings says ", direct" when the phone talks to the screen directly.
 - **It moves you when you didn't step:** tap **Step tracking: Off** in the phone's **⚙** Settings and swipe instead.
 - **A swipe up leaves the game:** swipes that start at the very bottom edge belong to the phone (the home gesture). Swipe in the middle of the screen.

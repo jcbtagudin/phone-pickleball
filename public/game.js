@@ -610,6 +610,8 @@ const ctrl = {
   qRaw: new THREE.Quaternion(),
   qSmooth: new THREE.Quaternion(),
   hasOrientation: false,
+  lastO: 0, // performance.now() of the phone's last paddle reading
+  phonePlaying: false, // the phone said it's on its play screen (Play tapped, or it reconnected there)
   gyroSpeed: 0, // rad/s from the phone
   gyroSeen: false, // the phone reports its rotation rate (some browsers send none)
   lift: 0, // 0 .. 1: phone paddle tipped back past vertical = arm raised overhead
@@ -1167,7 +1169,7 @@ function pointTo(winner, reason) {
 }
 
 function awardPoint(winner, reason, score = null) {
-  ball.state = 'dead';
+  ball.state = paused() ? 'hidden' : 'dead'; // (their call, just as the match paused: the ball stays away)
   net.pendingCall = null;
   marker.visible = false;
   player.plan = null;
@@ -1233,9 +1235,103 @@ function startMatch() {
   show('score');
   show('court');
   setStance(0);
-  setupServe();
+  if (ctrl.source === 'none') pause.mine = 'gone'; // no paddle (the phone dropped out): it waits for one
+  if (pause.mine && vsPeer()) peerSend({ k: 'pause' }); // (said again: theirs may have been over when we paused)
+  if (paused()) {
+    haltPlay(); // a phone is away: the match waits for it
+    afterBanner();
+  } else setupServe();
   sendScore('Game on!');
   renderOnline();
+}
+
+// ---------------------------------------------------------------- pause
+// Your phone dropped out of a match: its connection closed, or a phone (re)connected ('gone'), or it went
+// quiet, no paddle readings for a while ('quiet': the screen went off, another app in front). Nothing is
+// played until it's back: the point being played is played again (no one wins it), the score stays. It's
+// back when its readings come again from its play screen (it woke up, or reconnected by itself), or Play
+// is tapped after a new setup. Online, the other desktop waits too (theirs: their phone is away).
+const pause = { mine: null, theirs: false }; // mine: null | 'gone' | 'quiet'
+const paused = () => !!pause.mine || pause.theirs;
+const PHONE_QUIET = 2.5; // s without a paddle reading
+
+function pauseMine(why) {
+  if (phase !== 'play' || match.over) return;
+  const was = pause.mine;
+  pause.mine = why === 'gone' || was === 'gone' ? 'gone' : 'quiet';
+  if (was) return;
+  if (vsPeer()) peerSend({ k: 'pause' });
+  haltPlay();
+  afterBanner();
+}
+
+// What the match is waiting for, said in the banner (the phone gone: the code to scan says it, or the
+// steps of a new setup)
+function pauseLine() {
+  if (phase !== 'play' || match.over) return null;
+  if (pause.mine === 'quiet') return ['Paused', 'Your phone went quiet. Wake it up to carry on.'];
+  if (pause.theirs && !pause.mine) return ['Paused', `Waiting for ${esc(net.peerName)}'s phone`];
+  return null;
+}
+// a banner's time is up (or there's nothing new to say): off, or back to why the match is paused
+function afterBanner() {
+  const line = pauseLine();
+  if (line) banner(line[0], line[1], 0);
+  else clearBanner();
+}
+
+// the point being played stops, to be played again from the serve, and no serve comes until play goes on
+function haltPlay() {
+  if (phase !== 'play') return;
+  ball.state = 'hidden';
+  Object.assign(rally, { lastHitter: null, bounces: 0, hits: 0, smash: false });
+  player.plan = null;
+  cpu.plan = null;
+  marker.visible = false;
+  nextServeAt = cpuServeAt = Infinity;
+  net.pendingCall = null;
+  setStance(0); // every point starts at the baseline
+}
+
+function resumeMine() {
+  if (!pause.mine) return;
+  pause.mine = null;
+  hide('setup');
+  if (vsPeer()) peerSend({ k: 'resume' });
+  goOn();
+}
+
+// Every paddle is back: the point that was cut off is played again (same server), after a moment to get
+// ready. Online, not before the match itself has started.
+function goOn() {
+  if (phase !== 'play' || match.over) return;
+  if (paused()) {
+    afterBanner();
+    return;
+  }
+  if (vsPeer() && !net.live) {
+    banner(`Waiting for ${esc(net.peerName)}`, 'Starts when both paddles are ready', 0);
+    return;
+  }
+  setupServe();
+  if (cpuServeAt < Infinity) cpuServeAt = clock + 3;
+  banner('Back on!', match.server === 'P' ? 'Your serve' : `${esc(oppName())} serves`, 1800);
+  sendScore('Back on!');
+}
+
+// the phone is gone (its connection closed, or ours to the server): pause, and show the code to scan again
+function phoneGone() {
+  rtcStop();
+  if (ctrl.source !== 'phone') return;
+  ctrl.source = 'none';
+  ctrl.sweeping = false;
+  ctrl.phonePlaying = false;
+  pauseMine('gone');
+  if (pause.mine) hide('setup');
+  // back to the code to scan (with the match link too, if a friend is in it)
+  lobbyStep(net.state !== 'off' ? 'friend' : 'cpu');
+  lobbyNote(pause.mine ? 'Match paused: phone disconnected. Scan again to carry on.' : 'Phone disconnected. Scan again to keep playing.');
+  show('lobby');
 }
 
 function rules(ev) {
@@ -1924,7 +2020,7 @@ function banner(text, sub = '', ms = 1500) {
   el.innerHTML = `${text}${sub ? `<small>${sub}</small>` : ''}`;
   el.classList.add('show');
   clearTimeout(bannerTimer);
-  if (ms > 0) bannerTimer = setTimeout(() => el.classList.remove('show'), ms);
+  if (ms > 0) bannerTimer = setTimeout(afterBanner, ms);
 }
 function clearBanner() {
   clearTimeout(bannerTimer);
@@ -2028,8 +2124,7 @@ function connect() {
   ws.onopen = () => send({ t: 'host', origin: location.origin });
   ws.onclose = () => {
     $('phoneUrl').textContent = 'Lost connection to the server, retrying…';
-    rtcStop();
-    if (ctrl.source === 'phone') ctrl.source = 'none';
+    phoneGone(); // (back, this page gets a new code: the phone scans that)
     if (net.state !== 'off') endOnline('Lost the connection to the server');
     setTimeout(connect, 1500);
   };
@@ -2168,6 +2263,8 @@ function onMessage(m) {
       ctrl.source = 'phone';
       ctrl.hasOrientation = false;
       ctrl.gyroSeen = false;
+      ctrl.phonePlaying = false; // (it says so if it is: see 'setup')
+      ctrl.lastO = performance.now();
       hide('lobby');
       lobbyNote('');
       clearBanner();
@@ -2180,20 +2277,28 @@ function onMessage(m) {
         ball.state = 'hidden';
         show('setup');
         setSetup('Phone connected', 'Follow the steps on your phone.', null);
-      } else banner('Phone reconnected', 'Paddle off? Tap ⚙ on your phone, then Recenter', 2000);
-      break;
-    case 'phone-disconnected':
-      rtcStop();
-      if (ctrl.source === 'phone') {
-        ctrl.source = 'none';
-        ctrl.sweeping = false;
-        // back to the code to scan (with the match link too, if a friend is in it)
-        lobbyStep(net.state !== 'off' ? 'friend' : 'cpu');
-        lobbyNote('Phone disconnected. Scan again to keep playing.');
-        show('lobby');
+      } else {
+        // In a match, it waits for this phone to be on its play screen: one that reconnected by itself
+        // says so straight away, and the match goes on with its first paddle reading. A new page goes
+        // through the setup first, then Play.
+        pauseMine('gone');
+        if (pause.mine) {
+          setTimeout(() => {
+            if (!pause.mine || ctrl.source !== 'phone') return;
+            show('setup');
+            if (ctrl.phonePlaying) setSetup('Match paused', 'Wake your phone up to carry on.', null);
+            else setSetup('Match paused', 'Follow the steps on your phone, then tap <b>Play</b>.', null);
+          }, 1200);
+        } else banner('Phone reconnected', 'Paddle off? Tap ⚙ on your phone, then Recenter', 2000);
       }
       break;
+    case 'phone-disconnected':
+      phoneGone();
+      break;
     case 'o': // orientation stream
+      ctrl.lastO = performance.now();
+      // awake again, or back on its play screen after reconnecting: a paused match goes on
+      if (pause.mine === 'quiet' || (pause.mine && ctrl.phonePlaying)) resumeMine();
       deviceQuat(m.a || 0, m.b || 0, m.g || 0, ctrl.qRaw);
       ctrl.gyroSpeed = (m.w || 0) * D2R;
       if (m.w > 120) ctrl.gyroSeen = true; // deg/s: any brisk move shows the rotation rate is real
@@ -2204,13 +2309,17 @@ function onMessage(m) {
       break;
     case 'setup':
       ctrl.hand = m.hand === 'L' ? -1 : 1;
-      if (m.heightCm) setPlayerHeight(m.heightCm);
+      // the same height again (a phone reconnecting) keeps the arm length the sweep measured
+      if (m.heightCm && Math.round(m.heightCm) !== Math.round(ctrl.heightM * 100)) setPlayerHeight(m.heightCm);
       else rebuildPlayerRig();
-      if (phase === 'setup') setSetup('Point at the screen', 'Arm straight, phone like a paddle. Tap <b>Center</b>.', null);
+      // A phone that reconnected by itself says whether it's still on its play screen: then a paused
+      // match goes on with its next paddle reading (see 'o'). Otherwise this is the first setup step.
+      ctrl.phonePlaying = m.playing === true;
+      if (phase === 'setup' || (pause.mine && !ctrl.phonePlaying)) setSetup('Point at the screen', 'Arm straight, phone like a paddle. Tap <b>Center</b>.', null);
       break;
     case 'center':
       calibrateCenter();
-      if (phase === 'setup') {
+      if (phase === 'setup' || pause.mine) {
         reachSphere.visible = true;
         setSetup('Centered', 'Next: tap <b>Start</b> and swing big circles.', null);
       } else banner('Recentered', '', 700);
@@ -2228,8 +2337,14 @@ function onMessage(m) {
     case 'ready':
       reachSphere.visible = false;
       sweepGeo.setDrawRange(0, 0);
-      // online, Play after a recalibration mid-match keeps the match going
-      if (vsPeer() ? !net.sentReady || match.over : phase !== 'play' || match.over) newMatch();
+      ctrl.phonePlaying = true;
+      // back after a new setup: the paused match goes on
+      if (pause.mine && !match.over) resumeMine();
+      else {
+        resumeMine(); // (the match it waited for is over: a new one)
+        // online, Play after a recalibration mid-match keeps the match going
+        if (vsPeer() ? !net.sentReady || match.over : phase !== 'play' || match.over) newMatch();
+      }
       break;
     case 'restart':
       newMatch();
@@ -2339,6 +2454,7 @@ function onPaired(role, name) {
     msg: '',
     joining: 0,
   });
+  pause.theirs = false;
   // their avatar starts from where the CPU's was
   remPose.dir.set(-cpu.armDir.x, cpu.armDir.y, -cpu.armDir.z);
   remPose.q.copy(cpu.avatar.paddle.quaternion);
@@ -2359,6 +2475,7 @@ function endOnline(text = '') {
   const wasPaired = vsPeer();
   closePeerLink();
   Object.assign(net, { state: 'off', role: null, hostId: null, sentReady: false, peerReady: false, live: false, remote: null, pendingCall: null, joining: 0 });
+  pause.theirs = false;
   setNetMsg(text);
   if (wasPaired) {
     rigA = makeRig(1.75, 1, 0.7, CPU_PADDLE_SCALE);
@@ -2406,6 +2523,18 @@ function onPeer(d) {
       break;
     case 'pt':
       peerPoint(d);
+      break;
+    case 'pause': // their phone dropped out: wait for it (see pauseMine)
+      if (phase !== 'play' || match.over || pause.theirs) break;
+      pause.theirs = true;
+      haltPlay();
+      afterBanner();
+      sendScore(`Paused: waiting for ${net.peerName}'s phone`);
+      break;
+    case 'resume':
+      if (!pause.theirs) break;
+      pause.theirs = false;
+      goOn();
       break;
     case 'ping':
       peerSend({ k: 'pong', t: num(d.t) });
@@ -2640,6 +2769,13 @@ function useMouse() {
   if (ctrl.source === 'phone' || (vsPeer() && net.sentReady)) return;
   ctrl.source = 'mouse';
   hide('lobby');
+  if (pause.mine) {
+    // the phone dropped out of a match against the CPU: it goes on with the mouse
+    lobbyNote('');
+    resumeMine();
+    banner('Mouse mode', 'Sweep the mouse through the ball to hit', 1800);
+    return;
+  }
   newMatch();
   if (!vsPeer()) banner('Mouse mode', 'Sweep the mouse through the ball to hit', 1800);
 }
@@ -2797,8 +2933,12 @@ function frame(now) {
   updatePlayer(dt);
 
   if (phase === 'play') {
-    if (clock >= cpuServeAt) cpuServe();
-    if (clock >= nextServeAt && !match.over) setupServe();
+    // no paddle readings for a while: the phone is away (asleep, or behind another app)
+    if (ctrl.source === 'phone' && !pause.mine && performance.now() - ctrl.lastO > PHONE_QUIET * 1000) pauseMine('quiet');
+    if (!paused()) {
+      if (clock >= cpuServeAt) cpuServe();
+      if (clock >= nextServeAt && !match.over) setupServe();
+    }
     if (match.over && clock - match.overAt > 2.5 && ctrl.swingPeak > 9) newMatch();
 
     acc += dt;
@@ -2846,6 +2986,7 @@ window.__game = {
   ball,
   rally,
   match,
+  pause,
   player,
   cpu,
   view,

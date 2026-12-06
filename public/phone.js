@@ -189,7 +189,8 @@
         joined = true;
         setNet(true, 'Connected');
         if ($('s-start').classList.contains('on')) go('body');
-        else send({ t: 'setup', heightCm, hand }); // reconnect: re-send body setup
+        // reconnect: the body setup again, and whether this is the play screen (a paused match goes on)
+        else send({ t: 'setup', heightCm, hand, playing: $('s-play').classList.contains('on') });
         break;
       case 'error':
         setNet(false, 'Not connected');
