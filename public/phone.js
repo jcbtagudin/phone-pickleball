@@ -242,6 +242,9 @@
       case 'zone-state':
         showZone(m.zone);
         break;
+      case 'gfx-state':
+        showGfx(m.gfx);
+        break;
       case 'score':
         $('you').textContent = m.you;
         $('cpu').textContent = m.cpu;
@@ -717,6 +720,20 @@
     b.addEventListener('click', () => {
       showView(b.dataset.view);
       send({ t: 'view', view: b.dataset.view });
+    })
+  );
+
+  // graphics quality on the big screen: a smart TV wants Low. The monitor picks a tier by itself and
+  // eases it down if frames are slow, so this is for overriding that; it keeps the setting and replies
+  // with gfx-state.
+  const gfxBtns = document.querySelectorAll('#gfxSeg button');
+  function showGfx(id) {
+    gfxBtns.forEach((x) => x.classList.toggle('sel', x.dataset.gfx === id));
+  }
+  gfxBtns.forEach((b) =>
+    b.addEventListener('click', () => {
+      showGfx(b.dataset.gfx);
+      send({ t: 'gfx', gfx: b.dataset.gfx });
     })
   );
 })();

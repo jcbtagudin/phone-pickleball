@@ -19,6 +19,14 @@
 
     .panel { background: rgba(8, 20, 30, 0.82); border: 1px solid rgba(255,255,255,0.12); border-radius: 18px; backdrop-filter: blur(8px); }
 
+    /* Lean HUD: set by game.js on the cheap graphics tiers (a smart TV — see GFX_TIERS in game.js).
+       The blurred panels are the costly part, not the 3D: the browser re-filters everything behind
+       each one every frame, because the canvas under them never stops moving. The glows go too. */
+    html.lean .panel { backdrop-filter: none; background: rgba(8, 20, 30, 0.93); }
+    html.lean #score .dot, html.lean .pill.ok, html.lean #guide .ring, html.lean #guide .approach { box-shadow: none; }
+    html.lean #banner, html.lean #banner .smash, html.lean #toast, html.lean #guide .cue { text-shadow: 0 2px 6px rgba(0,0,0,0.85); }
+    html.lean #lobby { background: rgba(8, 20, 30, 0.93); }
+
     #score {
       position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
       display: flex; align-items: center; gap: 22px; padding: 10px 26px; font-weight: 700; font-size: 22px; letter-spacing: 0.04em;
@@ -64,7 +72,9 @@
     #help { position: fixed; right: 18px; top: 18px; padding: 8px 12px; font-size: 11px; opacity: 0.75; line-height: 1.8; }
 
     /* hit guide: target ring + closing ring + countdown, placed over the contact spot by game.js */
-    #guide { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; --size: 64px; --g: #35e0ff; }
+    /* will-change: the rings move every frame, so they get a layer of their own instead of making
+       the browser repaint the HUD around them */
+    #guide { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; --size: 64px; --g: #35e0ff; will-change: transform; }
     #guide .ring, #guide .approach {
       position: absolute; left: 0; top: 0; width: var(--size); height: var(--size);
       margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); border-radius: 50%; box-sizing: border-box;
@@ -257,6 +267,7 @@
     <div class="row"><span class="k">Hit zone</span><span id="stZone">Normal</span></div>
     <div class="row"><span class="k">View</span><span id="stView">Normal</span></div>
     <div class="row"><span class="k">Hit guide</span><span id="stGuide">On</span></div>
+    <div class="row"><span class="k">Graphics</span><span id="stGfx">High</span></div>
     <div class="row"><span class="k">Swing</span><span id="stSwing">0 km/h</span></div>
     <div class="row"><span class="k">Court</span><span id="stCourt">Baseline</span></div>
     <div class="row"><span class="k">Online</span><span id="stNet">Off</span></div>
@@ -266,7 +277,7 @@
     <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> CPU &nbsp; <kbd>V</kbd> camera &nbsp; <kbd>[</kbd> <kbd>]</kbd> view<br />
     <kbd>H</kbd> or <kbd>−</kbd> <kbd>+</kbd> hit zone &nbsp; <kbd>G</kbd> hit guide<br />
     <kbd>W</kbd> <kbd>S</kbd> step in / back (or swipe on the phone)<br />
-    <kbd>M</kbd> mouse &nbsp; <kbd>R</kbd> restart &nbsp; <kbd>O</kbd> online
+    <kbd>M</kbd> mouse &nbsp; <kbd>R</kbd> restart &nbsp; <kbd>O</kbd> online &nbsp; <kbd>Q</kbd> graphics
   </div>
 
   <!-- the start screen: pick who to play, scan the code with your phone, swing -->

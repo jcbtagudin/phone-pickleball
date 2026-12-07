@@ -112,12 +112,84 @@ function dirFromYawPitch(yaw, pitch, out = new THREE.Vector3()) {
   return out.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
 }
 
+// ---------------------------------------------------------------- graphics quality
+// A smart TV puts a phone-class GPU behind a 4K screen, so everything here that costs per pixel has
+// to give: drawing every device pixel, multisampling, soft shadow maps, the physically based
+// materials, and the blurred HUD panels (the browser re-filters what is behind those every frame,
+// over a canvas that never stops changing). Three tiers, chosen from what the browser says it is
+// running on, then eased down by what the frames actually cost — detection can be wrong, a slow
+// frame cannot. Override with ?gfx=low|medium|high, Q on the monitor, or Graphics on the phone.
+//   maxPixels   - the most pixels drawn per frame; the screen scales that up to fill itself
+//   shadow      - shadow map size, 0 for none (soft discs stand in: see blobs)
+//   shadowEvery - render the shadow map every Nth frame (it is a second pass over the scene)
+//   cheap       - Lambert instead of the physically based material, and no blur in the HUD
+//   fpsCap      - frames per second to aim for, 0 for as many as the screen offers
+const GFX_TIERS = [
+  { id: 'low', name: 'Low', maxPixels: 0.95e6, dprCap: 1, aa: false, shadow: 0, shadowEvery: 1, cheap: true, trees: 40, fpsCap: 30 },
+  { id: 'medium', name: 'Medium', maxPixels: 2.1e6, dprCap: 1.5, aa: false, shadow: 1024, shadowEvery: 2, cheap: true, trees: 80, fpsCap: 0 },
+  { id: 'high', name: 'High', maxPixels: Infinity, dprCap: 2, aa: true, shadow: 2048, shadowEvery: 1, cheap: false, trees: 80, fpsCap: 0 },
+];
+// Where the live adjustment can take a tier, cheapest-looking step first. It only ever goes down:
+// a device that cannot hold the frame rate once will not later, and a picture that keeps changing
+// quality is its own distraction. scale multiplies the tier's pixel budget (so 0.72 is about half
+// the pixels); shadows false and fps 30 override the tier.
+const GFX_LADDER = [
+  { scale: 1, shadows: true, fps: 0 },
+  { scale: 0.85, shadows: true, fps: 0 },
+  { scale: 0.72, shadows: true, fps: 0 },
+  { scale: 0.72, shadows: false, fps: 0 },
+  { scale: 0.72, shadows: false, fps: 30 },
+  { scale: 0.58, shadows: false, fps: 30 },
+  { scale: 0.45, shadows: false, fps: 30 },
+];
+const GFX_KEY = 'pb-gfx';
+
+// what GPU the browser will admit to, for the guess below
+function gpuName() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+    const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return name;
+  } catch {
+    return '';
+  }
+}
+function guessGfx() {
+  const ua = navigator.userAgent;
+  // the TVs and sticks that ship a browser: Tizen (Samsung), webOS (LG), Fire TV, Android TV and
+  // Chromecast, VIDAA (Hisense), NetCast, Bravia, and HbbTV sets
+  // (AFT… is a Fire TV model code, so that one is matched as written, not case-insensitively)
+  if (/smart-?tv|tizen|web0s|webos|netcast|hbbtv|vidaa|bravia|aquos|viera|philipstv|googletv|android ?tv|crkey|\btv\b/i.test(ua) || /\bAFT[A-Z]{1,4}\b/.test(ua)) return 'low';
+  // a big screen with no pointer and nothing to touch is a set-top box with a remote
+  if (!navigator.maxTouchPoints && matchMedia('(pointer: none)').matches && screen.width >= 1280) return 'low';
+  // a phone-class GPU behind a screen this size is a TV, a stick, or a tablet: same answer
+  if (/\b(mali|adreno|powervr|videocore|vivante|tegra)\b/i.test(gpuName())) return 'low';
+  if ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 2) return 'medium';
+  return 'high';
+}
+const asked = (new URLSearchParams(location.search).get('gfx') || '').toLowerCase();
+const byId = (id) => GFX_TIERS.find((t) => t.id === id);
+let gfx = byId(asked) || byId(localStorage.getItem(GFX_KEY)) || byId(guessGfx()) || GFX_TIERS[2];
+let gfxStep = 0;
+let gfxNote = ''; // the resolution actually drawn, for the Graphics row in #status
+
+// The physically based material is the expensive shader. Lambert is a fraction of it and, on
+// surfaces this rough seen from this far, all but indistinguishable. Built this way from the start
+// on the cheap tiers so those shaders are never even compiled (slow in a TV browser).
+function litMat(p = {}) {
+  if (!gfx.cheap) return new THREE.MeshStandardMaterial(p);
+  const { roughness, metalness, ...rest } = p;
+  return new THREE.MeshLambertMaterial(rest);
+}
+
 // ---------------------------------------------------------------- renderer / scene
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const renderer = new THREE.WebGLRenderer({ antialias: gfx.aa, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, gfx.dprCap));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = gfx.shadow > 0;
+renderer.shadowMap.type = THREE.PCFShadowMap; // three.js dropped the soft one, and it was the costly one
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.prepend(renderer.domElement);
 
@@ -146,21 +218,21 @@ const camLook = new THREE.Vector3(0, 0.5, -1);
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  applyGfx(); // sets the size, and with it how many pixels the tier allows
 });
 
 scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x2d4a2a, 1.1));
 const sun = new THREE.DirectionalLight(0xffffff, 2.4);
 sun.position.set(6, 16, 7);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.castShadow = gfx.shadow > 0;
+sun.shadow.mapSize.set(gfx.shadow || 512, gfx.shadow || 512);
 Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 50 });
 sun.shadow.bias = -0.0004;
 scene.add(sun);
 
 // ---------------------------------------------------------------- court
 function flat(w, l, color, y, x = 0, z = 0) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), new THREE.MeshStandardMaterial({ color, roughness: 0.9 }));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), litMat({ color, roughness: 0.9 }));
   m.rotation.x = -Math.PI / 2;
   m.position.set(x, y, z);
   m.receiveShadow = true;
@@ -197,16 +269,16 @@ flat(LINE, HALF_L - KITCHEN, lineColor, LY, 0, -(HALF_L + KITCHEN) / 2);
   tex.repeat.set((NET_POST_X * 2) / 0.05, 0.86 / 0.05);
   const net = new THREE.Mesh(
     new THREE.PlaneGeometry(NET_POST_X * 2, 0.86),
-    new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.2, side: THREE.DoubleSide })
+    litMat({ map: tex, transparent: true, alphaTest: 0.2, side: THREE.DoubleSide })
   );
   net.position.set(0, 0.43, 0);
   scene.add(net);
-  const tape = new THREE.Mesh(new THREE.BoxGeometry(NET_POST_X * 2, 0.05, 0.02), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+  const tape = new THREE.Mesh(new THREE.BoxGeometry(NET_POST_X * 2, 0.05, 0.02), litMat({ color: 0xffffff }));
   tape.position.set(0, 0.87, 0);
   tape.castShadow = true;
   scene.add(tape);
   for (const x of [-NET_POST_X, NET_POST_X]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.95, 12), new THREE.MeshStandardMaterial({ color: 0x1b1f24 }));
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.95, 12), litMat({ color: 0x1b1f24 }));
     post.position.set(x, 0.475, 0);
     post.castShadow = true;
     scene.add(post);
@@ -232,7 +304,7 @@ function chainLinkMaterial(len, h) {
   tex.repeat.set(len / 0.12, h / 0.12);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return new THREE.MeshStandardMaterial({
+  return litMat({
     map: tex,
     transparent: true,
     opacity: 0.5,
@@ -243,45 +315,58 @@ function chainLinkMaterial(len, h) {
   });
 }
 {
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x39414a, metalness: 0.4, roughness: 0.5 });
+  const postMat = litMat({ color: 0x39414a, metalness: 0.4, roughness: 0.5 });
   const sides = [
     { len: FENCE_X * 2, x: 0, z: -FENCE_Z, rotY: 0 },
     { len: FENCE_X * 2, x: 0, z: FENCE_Z, rotY: 0 },
     { len: FENCE_Z * 2, x: -FENCE_X, z: 0, rotY: Math.PI / 2 },
     { len: FENCE_Z * 2, x: FENCE_X, z: 0, rotY: Math.PI / 2 },
   ];
+  // Each chain-link panel keeps its own mesh (the texture repeats to its own length), but the 32 posts
+  // and 4 rails are the same two shapes over and over: one instanced draw call each instead of 36.
+  const posts = [];
+  const rails = [];
   for (const s of sides) {
-    const grp = new THREE.Group();
-    grp.position.set(s.x, 0, s.z);
-    grp.rotation.y = s.rotY;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(s.len, FENCE_H), chainLinkMaterial(s.len, FENCE_H));
-    mesh.position.y = FENCE_H / 2;
-    grp.add(mesh);
-    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, s.len, 8), postMat);
-    rail.rotation.z = Math.PI / 2;
-    rail.position.y = FENCE_H;
-    grp.add(rail);
+    mesh.position.set(s.x, FENCE_H / 2, s.z);
+    mesh.rotation.y = s.rotY;
+    scene.add(mesh);
+    rails.push(s);
+    const along = new THREE.Vector3(Math.cos(s.rotY), 0, -Math.sin(s.rotY)); // the side's own length, in world axes
     const n = Math.max(1, Math.round(s.len / 3));
     for (let i = 0; i <= n; i++) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, FENCE_H, 8), postMat);
-      post.position.set(-s.len / 2 + (i * s.len) / n, FENCE_H / 2, 0);
-      grp.add(post);
+      const d = -s.len / 2 + (i * s.len) / n;
+      posts.push(new THREE.Vector3(s.x + along.x * d, FENCE_H / 2, s.z + along.z * d));
     }
-    scene.add(grp);
   }
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+  const postIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.04, FENCE_H, 8), postMat, posts.length);
+  posts.forEach((p, i) => postIM.setMatrixAt(i, m.compose(p, q, one)));
+  // a unit cylinder stretched to each side's length, then laid on its side and turned with the side
+  const railIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 8), postMat, rails.length);
+  const lie = new THREE.Quaternion().setFromAxisAngle(AXIS_Z, Math.PI / 2);
+  const at = new THREE.Vector3();
+  const stretch = new THREE.Vector3();
+  rails.forEach((s, i) => {
+    q.setFromAxisAngle(AXIS_Y, s.rotY).multiply(lie);
+    railIM.setMatrixAt(i, m.compose(at.set(s.x, FENCE_H, s.z), q, stretch.set(1, s.len, 1)));
+  });
+  scene.add(postIM, railIM);
 }
 
 // a ring of trees beyond the fence
 {
-  const n = 80;
+  const n = gfx.trees;
   const trunks = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.14, 0.2, 1, 6),
-    new THREE.MeshStandardMaterial({ color: 0x5b4130, roughness: 1 }),
+    litMat({ color: 0x5b4130, roughness: 1 }),
     n
   );
   const crowns = new THREE.InstancedMesh(
     new THREE.ConeGeometry(1, 1, 8),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }),
+    litMat({ color: 0xffffff, roughness: 1, flatShading: true }),
     n
   );
   const m = new THREE.Matrix4();
@@ -321,9 +406,9 @@ function makePaddle(color, scale) {
   shape.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
   const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false });
   geo.translate(0, 0.24, -0.007);
-  const face = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.45 }));
+  const face = new THREE.Mesh(geo, litMat({ color, roughness: 0.45 }));
   face.castShadow = true;
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.14, 10), new THREE.MeshStandardMaterial({ color: 0x1d232b }));
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.14, 10), litMat({ color: 0x1d232b }));
   handle.position.y = 0.07;
   handle.castShadow = true;
   group.add(face, handle);
@@ -334,9 +419,9 @@ function makePaddle(color, scale) {
 
 function makeAvatar(color, paddleScale) {
   const g = new THREE.Group();
-  const shirt = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
-  const skin = new THREE.MeshStandardMaterial({ color: 0xf0c49c, roughness: 0.8 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x22313f, roughness: 0.8 });
+  const shirt = litMat({ color, roughness: 0.6 });
+  const skin = litMat({ color: 0xf0c49c, roughness: 0.8 });
+  const dark = litMat({ color: 0x22313f, roughness: 0.8 });
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.4, 6, 14), shirt);
   torso.position.y = 1.15;
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 20, 16), skin);
@@ -387,7 +472,7 @@ function placeArm(parts, sh, el, hd) {
 // ---------------------------------------------------------------- ball
 const ballMesh = new THREE.Mesh(
   new THREE.SphereGeometry(BALL_R, 20, 14),
-  new THREE.MeshStandardMaterial({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 })
+  litMat({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 })
 );
 ballMesh.castShadow = true;
 scene.add(ballMesh);
@@ -408,6 +493,170 @@ marker.rotation.x = -Math.PI / 2;
 marker.position.y = 0.016;
 marker.visible = false;
 scene.add(marker);
+
+// ---------------------------------------------------------------- painted-on shadows
+// With no shadow map (Low, or after easing down) the ball would float, and its shadow is how you read
+// depth in first person. Three soft discs on the court instead — under the ball and the two players —
+// one draw call each and no second pass over the scene.
+const blobs = new THREE.Group();
+blobs.visible = false;
+scene.add(blobs);
+const blobTex = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(0,0,0,0.5)');
+  grd.addColorStop(0.5, 'rgba(0,0,0,0.26)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+})();
+function makeBlob(r) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(r * 2, r * 2),
+    new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false })
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = 0.015;
+  blobs.add(m);
+  return m;
+}
+const ballBlob = makeBlob(0.1);
+const playerBlob = makeBlob(0.33);
+const cpuBlob = makeBlob(0.33);
+
+function updateBlobs() {
+  if (!blobs.visible) return;
+  // the ball's disc spreads and fades as it climbs, the way the real one did
+  const h = Math.max(0, ballMesh.position.y);
+  ballBlob.visible = ball.state !== 'hidden';
+  ballBlob.position.set(ballMesh.position.x, 0.015, ballMesh.position.z);
+  ballBlob.scale.setScalar(1 + h * 0.5);
+  ballBlob.material.opacity = clamp(1 - h / 7, 0.12, 1);
+  playerBlob.position.set(player.pos.x, 0.015, player.pos.z);
+  cpuBlob.position.set(cpu.pos.x, 0.015, cpu.pos.z);
+}
+
+// ---------------------------------------------------------------- applying the quality
+const _lean = new WeakMap(); // a physically based material -> its Lambert stand-in
+const _rich = new WeakMap(); // and back again
+function leanMaterial(m) {
+  if (!m || !m.isMeshStandardMaterial) return m;
+  let n = _lean.get(m);
+  if (!n) {
+    n = new THREE.MeshLambertMaterial({
+      color: m.color,
+      map: m.map,
+      emissive: m.emissive,
+      transparent: m.transparent,
+      opacity: m.opacity,
+      side: m.side,
+      alphaTest: m.alphaTest,
+      depthWrite: m.depthWrite,
+      flatShading: m.flatShading,
+      wireframe: m.wireframe,
+      fog: m.fog,
+    });
+    _lean.set(m, n);
+    _rich.set(n, m);
+  }
+  return n;
+}
+// Changing the tier mid-match swaps the materials where they stand, so nothing reloads and the phone
+// stays connected. Multisampling is the one exception: it is fixed when the WebGL context is made, so
+// that part of a change only lands on the next load.
+function applyMaterials() {
+  scene.traverse((o) => {
+    if (!o.material) return;
+    const swap = (m) => (gfx.cheap ? leanMaterial(m) : _rich.get(m) || m);
+    o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
+  });
+}
+
+let frameMin = 0; // ms between drawings when the rate is capped (0 = draw every frame offered)
+let paceBudget = 24; // ms over which a drawing counts as slow
+const pace = { n: 0, slow: 0, bad: 0, until: 0, from: 0 }; // the window watchPace() is judging
+// What the tier and the live step add up to. Called at startup, on resize, and when either changes.
+function applyGfx(first) {
+  const L = GFX_LADDER[gfxStep];
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  // the tightest of three limits — the screen's own ratio, the tier's cap and the tier's pixel
+  // budget — and then the live step's share of that (High has no budget, so this is its only lever)
+  const budget = Math.sqrt(gfx.maxPixels / Math.max(1, w * h));
+  const ratio = clamp(Math.min(window.devicePixelRatio, gfx.dprCap, budget) * L.scale, 0.3, 2);
+  renderer.setPixelRatio(ratio);
+  renderer.setSize(w, h);
+  gfxNote = `${Math.round(w * ratio)}×${Math.round(h * ratio)}`;
+
+  const shadows = gfx.shadow > 0 && L.shadows;
+  if (renderer.shadowMap.enabled !== shadows) {
+    renderer.shadowMap.enabled = shadows;
+    // three.js keeps a compiled shader per material: they have to be rebuilt without the shadow in it
+    scene.traverse((o) => {
+      for (const m of o.material ? [].concat(o.material) : []) m.needsUpdate = true;
+    });
+  }
+  sun.castShadow = shadows;
+  renderer.shadowMap.autoUpdate = shadows && gfx.shadowEvery <= 1;
+  if (shadows) renderer.shadowMap.needsUpdate = true; // draw it once now, whatever the cadence is
+  blobs.visible = !shadows;
+
+  const cap = L.fps || gfx.fpsCap;
+  frameMin = cap ? 1000 / cap - 1.5 : 0;
+  paceBudget = (cap ? 1000 / cap : 1000 / 60) * 1.45;
+  document.documentElement.dataset.gfx = gfx.id;
+  document.documentElement.classList.toggle('lean', gfx.cheap || !shadows); // the HUD drops its blur
+  if (first) pace.until = performance.now() + 3000; // let the shaders compile before judging anything
+}
+
+// Frames the screen cannot deliver are worse than a simpler picture, so watch what they really cost
+// and ease down a step when a run of them is too slow. Two bad runs in a row are needed, so one
+// hiccup — a shader compiling, the phone reconnecting — does not count.
+function watchPace(ms, now) {
+  if (gfxStep >= GFX_LADDER.length - 1 || now < pace.until) return;
+  // A gap this long is not a slow frame, it is a stall: another tab in front (where the browser all
+  // but stops us), a tab just brought back, a long pause somewhere. Forget the window rather than
+  // take the blame for it — a screen that really manages less than one frame a second is past saving.
+  if (document.hidden || ms > 1000) {
+    pace.n = pace.slow = 0;
+    return;
+  }
+  if (!pace.n) pace.from = now;
+  pace.n++;
+  if (ms > paceBudget) pace.slow++;
+  // judge by the clock, not by a count of frames: on a screen managing ten a second, waiting for
+  // ninety of them would leave it struggling for the best part of a minute
+  if (now - pace.from < 1500 || pace.n < 12) return;
+  const share = pace.slow / pace.n;
+  pace.n = pace.slow = 0;
+  if (share < 0.35) {
+    pace.bad = 0;
+    return;
+  }
+  // the first step waits for a second bad spell, in case the first was a hiccup; after that the
+  // device has shown what it is, so each further step goes on one
+  if (++pace.bad < (gfxStep ? 1 : 2)) return;
+  pace.bad = 0;
+  gfxStep++;
+  applyGfx();
+  pace.until = now + 2000; // let it settle before judging again
+}
+
+// graphics quality: Low .. High (see GFX_TIERS). Q on the monitor, or Graphics on the phone.
+function setGfx(t) {
+  if (!t) return;
+  gfx = t;
+  gfxStep = 0;
+  localStorage.setItem(GFX_KEY, t.id);
+  applyMaterials();
+  applyGfx();
+  banner(`Graphics: ${t.name}`, t.id === 'low' ? 'Fewer pixels, no shadows — for a TV' : `${gfxNote}`, 1300);
+  send({ t: 'gfx-state', gfx: t.id });
+}
+applyGfx(true);
 
 // ---------------------------------------------------------------- hit guide (optional: G or the phone)
 // A ring where your paddle should meet the ball (drawn on screen, see #guide), an outer ring that
@@ -1935,6 +2184,7 @@ function updateCamera(dt) {
   const pov = phase !== 'setup' && view.mode === 'pov';
   player.avatar.head.visible = !pov;
   player.avatar.cap.visible = !pov;
+  playerBlob.visible = !pov; // your own disc sits right under the camera: a smudge, and no help
   let fov = CHASE_FOV + (viewWidth.fov - VIEW_WIDTHS[0].fov) * 0.75;
   if (phase === 'setup') {
     // calibration: look over your own shoulder so you can see the arm and the reach you sweep
@@ -2066,6 +2316,7 @@ function updateStatus() {
   $('stZone').textContent = zone.name;
   $('stView').textContent = viewWidth.name;
   $('stGuide').textContent = guide.on ? 'On' : 'Off';
+  $('stGfx').textContent = `${gfx.name} · ${gfxNote}`;
   $('stSwing').textContent = `${Math.round(ctrl.swingPeak * 3.6)} km/h${lastHitSpeed ? ` · last ${Math.round(lastHitSpeed * 3.6)}${lastHitSmash ? ' smash' : ''}` : ''}`;
   $('stCourt').textContent = STANCES[player.stance].name;
   let online = 'Off';
@@ -2146,7 +2397,7 @@ setInterval(() => send({ t: 'ka' }), 30000);
 // goes straight between them. The server only carries the setup ('rtc' messages); until the link opens,
 // or if it can't be made, everything goes through the server as before.
 const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
-const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'ping']);
+const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'gfx', 'ping']);
 const rtc = { pc: null, ch: null, early: [] };
 const rtcOpen = () => rtc.ch?.readyState === 'open';
 function rtcStop() {
@@ -2271,6 +2522,7 @@ function onMessage(m) {
       send({ t: 'guide-state', on: guide.on });
       send({ t: 'zone-state', zone: zone.id });
       send({ t: 'view-state', view: viewWidth.id });
+      send({ t: 'gfx-state', gfx: gfx.id });
       send({ t: 'stance', n: player.stance });
       if (phase !== 'play') {
         phase = 'setup';
@@ -2354,6 +2606,9 @@ function onMessage(m) {
       break;
     case 'zone': // hit zone size picked on the phone
       setZone(HIT_ZONES.find((z) => z.id === m.zone));
+      break;
+    case 'gfx': // graphics quality picked on the phone (a TV wants Low)
+      setGfx(GFX_TIERS.find((t) => t.id === d.gfx));
       break;
     case 'view': // view width picked on the phone
       setViewWidth(VIEW_WIDTHS.find((w) => w.id === m.view));
@@ -2887,6 +3142,8 @@ window.addEventListener('keydown', (e) => {
     if (ctrl.source !== 'none') newMatch();
   } else if (k === 'g') {
     setGuide(!guide.on);
+  } else if (k === 'q') {
+    setGfx(GFX_TIERS[(GFX_TIERS.indexOf(gfx) + 1) % GFX_TIERS.length]); // Low, Medium, High, round again
   } else if (k === 'w' || k === 'arrowup') {
     stepCourt(1);
   } else if (k === 's' || k === 'arrowdown') {
@@ -2923,7 +3180,11 @@ const _p0 = new THREE.Vector3();
 const _p1 = new THREE.Vector3();
 const _stepEv = { bounce: false, cross: false, fence: false };
 
+let shadowTick = 0;
+let lastDraw = performance.now();
+
 function frame(now) {
+  requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   clock += dt;
@@ -2966,9 +3227,19 @@ function frame(now) {
   ballFix.multiplyScalar(Math.exp(-dt * 10));
   updateBallVisuals();
   updateCamera(dt);
+
+  // Capped (a TV holds 30 far more steadily than it wobbles around 45): only the drawing waits. The
+  // paddle, the physics and the camera above still run every frame the screen offers, so a swing is
+  // judged just as finely as at full rate — it is the GPU that cannot keep up, not this.
+  if (frameMin && now - lastDraw < frameMin) return;
+  watchPace(now - lastDraw, now);
+  lastDraw = now;
+
   updateGuide();
+  updateBlobs();
+  // the shadow map is a second pass over the whole scene; on the middle tier every other frame is plenty
+  if (renderer.shadowMap.enabled && !renderer.shadowMap.autoUpdate) renderer.shadowMap.needsUpdate = ++shadowTick % gfx.shadowEvery === 0;
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
 }
 
 // ---------------------------------------------------------------- start
@@ -2991,6 +3262,12 @@ window.__game = {
   cpu,
   view,
   onMessage,
+  renderer, // renderer.info.render.calls is the per-frame cost, when a screen is struggling
+  setGfx,
+  GFX_TIERS,
+  get gfx() {
+    return { tier: gfx.id, step: gfxStep, drawing: gfxNote, shadows: renderer.shadowMap.enabled, capped: frameMin > 0 };
+  },
   get phase() {
     return phase;
   },
