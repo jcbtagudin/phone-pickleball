@@ -392,29 +392,140 @@ function chainLinkMaterial(len, h) {
 }
 
 // ---------------------------------------------------------------- avatars
+// The paddle: a raw-carbon face with a thin line mark, a silver edge guard that runs down into the
+// throat, a black collar and a white wrapped grip. Built once, shared by both players. The origin is
+// the hand (the grip runs up from it) and the face looks along the paddle's own Z.
+const PADDLE = { halfW: 0.095, y0: 0.13, y1: 0.4, neck: 0.017, taper: 0.2, corner: 0.045 };
+// the outline of the head, drawn `d` inside the true edge (negative: outside it)
+function tracePaddle(path, d = 0) {
+  const { y0, taper } = PADDLE;
+  const w = PADDLE.halfW - d;
+  const top = PADDLE.y1 - d;
+  const n = PADDLE.neck - d * 0.6;
+  const r = Math.max(0.005, PADDLE.corner - d);
+  path.moveTo(n, y0);
+  path.bezierCurveTo(n, y0 + 0.035, w, taper - 0.04, w, taper); // the throat swells out into the head
+  path.lineTo(w, top - r);
+  path.quadraticCurveTo(w, top, w - r, top);
+  path.lineTo(-w + r, top);
+  path.quadraticCurveTo(-w, top, -w, top - r);
+  path.lineTo(-w, taper);
+  path.bezierCurveTo(-w, taper - 0.04, -n, y0 + 0.035, -n, y0);
+  path.closePath();
+  return path;
+}
+// the face: charcoal carbon weave, and the mark in thin pale lines
+function paddleFaceTexture() {
+  const W = 512;
+  const H = 728;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#434346';
+  g.fillRect(0, 0, W, H);
+  // a faint grain, so it doesn't read as flat plastic
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = `rgba(${srand(0, 1) < 0.5 ? '255,255,255' : '0,0,0'},${srand(0.015, 0.05).toFixed(3)})`;
+    g.fillRect(srand(0, W), srand(0, H), 2, 2);
+  }
+  const X = (u) => u * W;
+  const Y = (v) => v * H;
+  g.strokeStyle = 'rgba(232,234,236,0.92)';
+  g.lineWidth = 3;
+  g.lineCap = g.lineJoin = 'round';
+  // the long diagonal, top middle down to the right edge
+  g.beginPath();
+  g.moveTo(X(0.46), Y(0.04));
+  g.lineTo(X(0.99), Y(0.73));
+  g.stroke();
+  // the left stroke, turning back along its foot
+  g.beginPath();
+  g.moveTo(X(0.09), Y(0.15));
+  g.lineTo(X(0.57), Y(0.7));
+  g.lineTo(X(0.33), Y(0.7));
+  g.stroke();
+  // the open triangle tucked in beside it
+  g.beginPath();
+  g.moveTo(X(0.05), Y(0.465));
+  g.arcTo(X(0.21), Y(0.465), X(0.11), Y(0.64), 12);
+  g.arcTo(X(0.11), Y(0.64), X(0.5), Y(0.655), 12);
+  g.lineTo(X(0.5), Y(0.655));
+  g.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+// the grip: white overgrip, its edge winding round
+function paddleGripTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#f1f1ef';
+  g.fillRect(0, 0, 64, 256);
+  g.strokeStyle = 'rgba(120,124,130,0.75)';
+  g.lineWidth = 2.5;
+  for (let y = -32; y < 256; y += 32) {
+    g.beginPath();
+    g.moveTo(0, y);
+    g.lineTo(64, y + 32); // one turn of the wrap: the lines meet round the back
+    g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+let paddleParts = null;
+function buildPaddleParts() {
+  const { halfW, y0, y1 } = PADDLE;
+  // the face, with the picture stretched over the head's own box (front and back)
+  const FACE_T = 0.012;
+  const faceGeo = new THREE.ExtrudeGeometry(tracePaddle(new THREE.Shape(), 0.002), { depth: FACE_T, bevelEnabled: false, curveSegments: 20 });
+  faceGeo.translate(0, 0, -FACE_T / 2);
+  const pos = faceGeo.attributes.position;
+  const uv = faceGeo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + halfW) / (halfW * 2), (pos.getY(i) - y0) / (y1 - y0));
+  const faceMat = litMat({ map: paddleFaceTexture(), roughness: 0.85 });
+  const coreMat = litMat({ color: 0x232325, roughness: 0.9 });
+  // the edge guard: a band round the outline, standing a little proud of the face on both sides
+  const RIM_T = 0.017;
+  const rimShape = tracePaddle(new THREE.Shape(), -0.0035);
+  rimShape.holes.push(tracePaddle(new THREE.Path(), 0.004));
+  const rimGeo = new THREE.ExtrudeGeometry(rimShape, { depth: RIM_T, bevelEnabled: false, curveSegments: 20 });
+  rimGeo.translate(0, 0, -RIM_T / 2);
+  const rimMat = litMat({ color: 0xd6d9dd, roughness: 0.4, metalness: 0.25 });
+  const grip = paddleGripTexture();
+  grip.repeat.set(1, 1); // eight turns of the wrap down the handle
+  return {
+    faceGeo,
+    faceMats: [faceMat, coreMat], // (an extrusion's two groups: the flat ends, then the wall)
+    rimGeo,
+    rimMat,
+    gripGeo: new THREE.CylinderGeometry(0.0158, 0.0178, 0.112, 16),
+    gripMat: litMat({ map: grip, roughness: 0.9 }),
+    capGeo: new THREE.CylinderGeometry(0.0195, 0.0195, 0.009, 16),
+    capMat: litMat({ color: 0xeeeeec, roughness: 0.8 }),
+    collarGeo: new THREE.CylinderGeometry(0.0205, 0.019, 0.016, 16),
+    collarMat: litMat({ color: 0x17181a, roughness: 0.6 }),
+  };
+}
 function makePaddle(color, scale) {
+  const P = paddleParts || (paddleParts = buildPaddleParts());
   const group = new THREE.Group();
-  const w = 0.19;
-  const h = 0.2;
-  const r = 0.06;
-  const shape = new THREE.Shape();
-  shape.moveTo(-w / 2 + r, -h / 2);
-  shape.lineTo(w / 2 - r, -h / 2);
-  shape.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
-  shape.lineTo(w / 2, h / 2 - r);
-  shape.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2);
-  shape.lineTo(-w / 2 + r, h / 2);
-  shape.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r);
-  shape.lineTo(-w / 2, -h / 2 + r);
-  shape.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false });
-  geo.translate(0, 0.24, -0.007);
-  const face = new THREE.Mesh(geo, litMat({ color, roughness: 0.45 }));
-  face.castShadow = true;
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.14, 10), litMat({ color: 0x1d232b }));
-  handle.position.y = 0.07;
-  handle.castShadow = true;
-  group.add(face, handle);
+  const add = (geo, mat, y = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.y = y;
+    m.castShadow = true;
+    group.add(m);
+    return m;
+  };
+  add(P.faceGeo, P.faceMats);
+  add(P.rimGeo, P.rimMat);
+  // a grip is wider than it is deep, like the handle under it
+  for (const m of [add(P.gripGeo, P.gripMat, 0.065), add(P.capGeo, P.capMat, 0.0045), add(P.collarGeo, P.collarMat, 0.126)]) m.scale.set(1.12, 1, 0.86);
   group.scale.setScalar(scale);
   scene.add(group);
   return group;
