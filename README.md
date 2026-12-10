@@ -8,7 +8,7 @@ The monitor runs the court. Your phone is the paddle.
 
 The start screen goes one step at a time, with **Pick → Scan → Swing** along the top:
 
-1. On a computer (or a smart TV's browser), open the site and pick **Play the computer** or **Play a friend** (the game page asks the same: **Computer** or **A friend**).
+1. On a computer (or a smart TV's browser), open the site and pick **Play the computer** or **Play a friend** (the game page asks the same: **Computer** or **A friend**, and has **Training** as a third choice: see below).
 2. Scan the QR code on the screen with your phone. No app, no sign-up, no certificate warning, and any network works. With the phone on the **same Wi-Fi** as the screen, the paddle talks to the screen directly, which is quickest. The CPU level (Easy, Normal, Pro) is next to the code.
 3. Set up on the phone, three short steps with a progress bar: your height and hand, **Center** (point at the screen), then **Start** and swing big circles.
 4. Tap **Play**.
@@ -19,7 +19,32 @@ While you play, the phone shows only the court: swipe up to move up, swipe down 
 
 No phone? Click **No phone? Use the mouse** on the start screen, or press **M**.
 
-Links: `/play?vs=cpu` and `/play?vs=friend` open the game at that choice (the home page's buttons use them), `/play?join=CODE` joins a friend's match.
+Links: `/play?vs=cpu`, `/play?vs=friend` and `/play?vs=train` open the game at that choice (the home page uses them), `/play?join=CODE` joins a friend's match.
+
+## Training: the ball machine
+
+A warm-up before a match, and a workout in disguise. No opponent: a ball machine at the far end fires one ball after another, and you swing at every one.
+
+Pick **Training** on the start screen, press **T** on the monitor at any time, or tap **Training** in the phone's **⚙** Settings. The same again goes back to a match against the computer.
+
+The warm-up is eight drills, 70 balls, about five minutes:
+
+| Drill | Balls | Where you stand | The swing |
+|---|---|---|---|
+| Soft touch | 8 | Net | Short and soft: drop it just over the net |
+| Volleys | 8 | Net | Punch it out of the air, before it bounces |
+| Forehand drives | 8 | Baseline | Big and strong: land it deep |
+| Backhand drives | 8 | Baseline | Across your body, strong and deep |
+| Side to side | 10 | Baseline | Wide one side, wide the other |
+| Soft, then strong | 10 | Net, then baseline | A soft one, then a strong one, round again |
+| Overheads | 6 | Mid-court | Paddle up, swing down hard |
+| Mix it up | 12 | Anywhere | Any of the above, in any order |
+
+- The drill moves you to the right spot, and the machine rolls up or back to fire from the right place. Its lamp goes orange and it beeps just before each ball.
+- **The green patch** on the far court (with a low green ribbon round it) is where the ball should land. Each ball gets a dot in the panel at the top: green **on target**, yellow **in** (over the net and in the court, but not in the green), red a miss. Yellow and red come with a word on what to change, such as "softer, drop it shorter" or "swing harder, hit it deeper". A ring shows where your ball landed.
+- **Easy / Normal / Pro** (next to the QR code, or keys 1, 2, 3) set the machine: how fast the balls come and how short the rest between them is.
+- **N** skips to the next drill. **R**, a hard swing after the last drill, or **Restart warm-up** on the phone starts again. The end shows balls in, balls on target, your fastest swing and the time.
+- Hit zone, hit guide, the mouse and the pause when the phone drops out all work as in a match. Being matched with a friend online ends the warm-up.
 
 ## Play a friend online
 
@@ -86,6 +111,7 @@ The site runs on Cloudflare Workers, on its free plan. The pages are plain files
 | Graphics | **Low / Medium / High** in the phone's **⚙** Settings, or press **Q** on the monitor. It's remembered. The game picks one by itself — a smart TV, a TV stick or anything else with a phone-sized graphics chip gets **Low** — and quietly eases it down further while you play if the frames are slow, so you shouldn't have to touch it. **Low** draws about 720p and lets the screen scale that up to fill itself, drops the smoothing and the shadow maps (a soft disc under the ball and the players stands in, so you can still judge depth), uses simpler materials, takes the blur out of the panels on screen, and holds a steady 30 frames a second, which a TV manages far better than it manages a wobbling 45. The paddle, the physics and the camera keep running at full speed whatever the setting, so a swing is judged just as finely. The **Graphics** row in the corner panel shows the tier and the size actually being drawn |
 | CPU level | **Easy / Normal / Pro** next to the QR code, or keys 1, 2, 3 on the monitor: how fast and accurate the opponent is. The CPU also pops some balls up (your smash chances; most on easy), lobs you when you come to the net (most on pro), hits at your feet when you're up close, and now and then gets its paddle on a smash and pops it back up (more often on pro). **Pro smashes too:** most of your lobs and other high balls it gets under, out of the air (never the serve or the return, which must bounce), hits down hard and short into your court at around 60–80 km/h, mostly away from you and sometimes straight at you. **SMASH!** flashes up under the score, out of the ball's way |
 | New match | **R** on the monitor or **New match** in the phone's **⚙** Settings |
+| Training | **T** on the monitor or **Training** in the phone's **⚙** Settings: the ball machine in place of a match. **N** skips a drill |
 | Online | **O** on the monitor: host, join or leave a match against another desktop (see above) |
 
 ### Hit zone sizes
