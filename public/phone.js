@@ -242,6 +242,12 @@
       case 'zone-state':
         showZone(m.zone);
         break;
+      case 'gfx-state':
+        showGfx(m.gfx);
+        break;
+      case 'mode-state': // training (the ball machine) or a match, from the monitor
+        showMode(!!m.train);
+        break;
       case 'score':
         $('you').textContent = m.you;
         $('cpu').textContent = m.cpu;
@@ -696,6 +702,15 @@
   showStepInfo();
   $('guideBtn').onclick = () => send({ t: 'guide' }); // the monitor toggles it and replies with guide-state
 
+  // training: a warm-up with the ball machine in place of a match; the monitor switches and replies with mode-state
+  let training = false;
+  function showMode(on) {
+    training = on;
+    $('trainBtn').textContent = `Training: ${on ? 'On' : 'Off'}`;
+    $('restartBtn').textContent = on ? 'Restart warm-up' : 'New match';
+  }
+  $('trainBtn').onclick = () => send({ t: 'mode', train: !training });
+
   // hit zone size: Large .. Tiny; the monitor keeps the setting and replies with zone-state
   const zoneBtns = document.querySelectorAll('#zoneSeg button');
   function showZone(id) {
@@ -717,6 +732,20 @@
     b.addEventListener('click', () => {
       showView(b.dataset.view);
       send({ t: 'view', view: b.dataset.view });
+    })
+  );
+
+  // graphics quality on the big screen: a smart TV wants Low. The monitor picks a tier by itself and
+  // eases it down if frames are slow, so this is for overriding that; it keeps the setting and replies
+  // with gfx-state.
+  const gfxBtns = document.querySelectorAll('#gfxSeg button');
+  function showGfx(id) {
+    gfxBtns.forEach((x) => x.classList.toggle('sel', x.dataset.gfx === id));
+  }
+  gfxBtns.forEach((b) =>
+    b.addEventListener('click', () => {
+      showGfx(b.dataset.gfx);
+      send({ t: 'gfx', gfx: b.dataset.gfx });
     })
   );
 })();

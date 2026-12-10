@@ -53,10 +53,13 @@ const AXIS_Z = new THREE.Vector3(0, 0, 1);
 //   aiLob   - chance it lobs you when you've come up the court
 //   aiSmash - chance it gets its paddle on your smash at all (it can only pop it back up)
 //   aiOver  - chance it smashes a high ball of yours (a lob, a pop-up) out of the air: Pro only
+// In training the same three levels set the ball machine:
+//   feedGap  - seconds between one ball being done with and the next one fired
+//   feedPace - how fast its balls come (1 = normal)
 const ASSIST = {
-  1: { name: 'Easy', aiSpeed: 3.4, aiErr: 0.9, aiMiss: 0.12, aiPop: 0.14, aiLob: 0.05, aiSmash: 0.15, aiOver: 0 },
-  2: { name: 'Normal', aiSpeed: 4.3, aiErr: 0.6, aiMiss: 0.06, aiPop: 0.09, aiLob: 0.1, aiSmash: 0.3, aiOver: 0 },
-  3: { name: 'Pro', aiSpeed: 5.4, aiErr: 0.35, aiMiss: 0.02, aiPop: 0.05, aiLob: 0.16, aiSmash: 0.45, aiOver: 0.85 },
+  1: { name: 'Easy', aiSpeed: 3.4, aiErr: 0.9, aiMiss: 0.12, aiPop: 0.14, aiLob: 0.05, aiSmash: 0.15, aiOver: 0, feedGap: 2.1, feedPace: 0.9 },
+  2: { name: 'Normal', aiSpeed: 4.3, aiErr: 0.6, aiMiss: 0.06, aiPop: 0.09, aiLob: 0.1, aiSmash: 0.3, aiOver: 0, feedGap: 1.4, feedPace: 1 },
+  3: { name: 'Pro', aiSpeed: 5.4, aiErr: 0.35, aiMiss: 0.02, aiPop: 0.05, aiLob: 0.16, aiSmash: 0.45, aiOver: 0.85, feedGap: 1.0, feedPace: 1.12 },
 };
 let assist = ASSIST[2];
 
@@ -112,12 +115,84 @@ function dirFromYawPitch(yaw, pitch, out = new THREE.Vector3()) {
   return out.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
 }
 
+// ---------------------------------------------------------------- graphics quality
+// A smart TV puts a phone-class GPU behind a 4K screen, so everything here that costs per pixel has
+// to give: drawing every device pixel, multisampling, soft shadow maps, the physically based
+// materials, and the blurred HUD panels (the browser re-filters what is behind those every frame,
+// over a canvas that never stops changing). Three tiers, chosen from what the browser says it is
+// running on, then eased down by what the frames actually cost — detection can be wrong, a slow
+// frame cannot. Override with ?gfx=low|medium|high, Q on the monitor, or Graphics on the phone.
+//   maxPixels   - the most pixels drawn per frame; the screen scales that up to fill itself
+//   shadow      - shadow map size, 0 for none (soft discs stand in: see blobs)
+//   shadowEvery - render the shadow map every Nth frame (it is a second pass over the scene)
+//   cheap       - Lambert instead of the physically based material, and no blur in the HUD
+//   fpsCap      - frames per second to aim for, 0 for as many as the screen offers
+const GFX_TIERS = [
+  { id: 'low', name: 'Low', maxPixels: 0.95e6, dprCap: 1, aa: false, shadow: 0, shadowEvery: 1, cheap: true, trees: 40, fpsCap: 30 },
+  { id: 'medium', name: 'Medium', maxPixels: 2.1e6, dprCap: 1.5, aa: false, shadow: 1024, shadowEvery: 2, cheap: true, trees: 80, fpsCap: 0 },
+  { id: 'high', name: 'High', maxPixels: Infinity, dprCap: 2, aa: true, shadow: 2048, shadowEvery: 1, cheap: false, trees: 80, fpsCap: 0 },
+];
+// Where the live adjustment can take a tier, cheapest-looking step first. It only ever goes down:
+// a device that cannot hold the frame rate once will not later, and a picture that keeps changing
+// quality is its own distraction. scale multiplies the tier's pixel budget (so 0.72 is about half
+// the pixels); shadows false and fps 30 override the tier.
+const GFX_LADDER = [
+  { scale: 1, shadows: true, fps: 0 },
+  { scale: 0.85, shadows: true, fps: 0 },
+  { scale: 0.72, shadows: true, fps: 0 },
+  { scale: 0.72, shadows: false, fps: 0 },
+  { scale: 0.72, shadows: false, fps: 30 },
+  { scale: 0.58, shadows: false, fps: 30 },
+  { scale: 0.45, shadows: false, fps: 30 },
+];
+const GFX_KEY = 'pb-gfx';
+
+// what GPU the browser will admit to, for the guess below
+function gpuName() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+    const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return name;
+  } catch {
+    return '';
+  }
+}
+function guessGfx() {
+  const ua = navigator.userAgent;
+  // the TVs and sticks that ship a browser: Tizen (Samsung), webOS (LG), Fire TV, Android TV and
+  // Chromecast, VIDAA (Hisense), NetCast, Bravia, and HbbTV sets
+  // (AFT… is a Fire TV model code, so that one is matched as written, not case-insensitively)
+  if (/smart-?tv|tizen|web0s|webos|netcast|hbbtv|vidaa|bravia|aquos|viera|philipstv|googletv|android ?tv|crkey|\btv\b/i.test(ua) || /\bAFT[A-Z]{1,4}\b/.test(ua)) return 'low';
+  // a big screen with no pointer and nothing to touch is a set-top box with a remote
+  if (!navigator.maxTouchPoints && matchMedia('(pointer: none)').matches && screen.width >= 1280) return 'low';
+  // a phone-class GPU behind a screen this size is a TV, a stick, or a tablet: same answer
+  if (/\b(mali|adreno|powervr|videocore|vivante|tegra)\b/i.test(gpuName())) return 'low';
+  if ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 2) return 'medium';
+  return 'high';
+}
+const asked = (new URLSearchParams(location.search).get('gfx') || '').toLowerCase();
+const byId = (id) => GFX_TIERS.find((t) => t.id === id);
+let gfx = byId(asked) || byId(localStorage.getItem(GFX_KEY)) || byId(guessGfx()) || GFX_TIERS[2];
+let gfxStep = 0;
+let gfxNote = ''; // the resolution actually drawn, for the Graphics row in #status
+
+// The physically based material is the expensive shader. Lambert is a fraction of it and, on
+// surfaces this rough seen from this far, all but indistinguishable. Built this way from the start
+// on the cheap tiers so those shaders are never even compiled (slow in a TV browser).
+function litMat(p = {}) {
+  if (!gfx.cheap) return new THREE.MeshStandardMaterial(p);
+  const { roughness, metalness, ...rest } = p;
+  return new THREE.MeshLambertMaterial(rest);
+}
+
 // ---------------------------------------------------------------- renderer / scene
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const renderer = new THREE.WebGLRenderer({ antialias: gfx.aa, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, gfx.dprCap));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = gfx.shadow > 0;
+renderer.shadowMap.type = THREE.PCFShadowMap; // three.js dropped the soft one, and it was the costly one
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.prepend(renderer.domElement);
 
@@ -146,21 +221,21 @@ const camLook = new THREE.Vector3(0, 0.5, -1);
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  applyGfx(); // sets the size, and with it how many pixels the tier allows
 });
 
 scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x2d4a2a, 1.1));
 const sun = new THREE.DirectionalLight(0xffffff, 2.4);
 sun.position.set(6, 16, 7);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.castShadow = gfx.shadow > 0;
+sun.shadow.mapSize.set(gfx.shadow || 512, gfx.shadow || 512);
 Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 50 });
 sun.shadow.bias = -0.0004;
 scene.add(sun);
 
 // ---------------------------------------------------------------- court
 function flat(w, l, color, y, x = 0, z = 0) {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), new THREE.MeshStandardMaterial({ color, roughness: 0.9 }));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), litMat({ color, roughness: 0.9 }));
   m.rotation.x = -Math.PI / 2;
   m.position.set(x, y, z);
   m.receiveShadow = true;
@@ -197,16 +272,16 @@ flat(LINE, HALF_L - KITCHEN, lineColor, LY, 0, -(HALF_L + KITCHEN) / 2);
   tex.repeat.set((NET_POST_X * 2) / 0.05, 0.86 / 0.05);
   const net = new THREE.Mesh(
     new THREE.PlaneGeometry(NET_POST_X * 2, 0.86),
-    new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.2, side: THREE.DoubleSide })
+    litMat({ map: tex, transparent: true, alphaTest: 0.2, side: THREE.DoubleSide })
   );
   net.position.set(0, 0.43, 0);
   scene.add(net);
-  const tape = new THREE.Mesh(new THREE.BoxGeometry(NET_POST_X * 2, 0.05, 0.02), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+  const tape = new THREE.Mesh(new THREE.BoxGeometry(NET_POST_X * 2, 0.05, 0.02), litMat({ color: 0xffffff }));
   tape.position.set(0, 0.87, 0);
   tape.castShadow = true;
   scene.add(tape);
   for (const x of [-NET_POST_X, NET_POST_X]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.95, 12), new THREE.MeshStandardMaterial({ color: 0x1b1f24 }));
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.95, 12), litMat({ color: 0x1b1f24 }));
     post.position.set(x, 0.475, 0);
     post.castShadow = true;
     scene.add(post);
@@ -232,7 +307,7 @@ function chainLinkMaterial(len, h) {
   tex.repeat.set(len / 0.12, h / 0.12);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return new THREE.MeshStandardMaterial({
+  return litMat({
     map: tex,
     transparent: true,
     opacity: 0.5,
@@ -243,45 +318,58 @@ function chainLinkMaterial(len, h) {
   });
 }
 {
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x39414a, metalness: 0.4, roughness: 0.5 });
+  const postMat = litMat({ color: 0x39414a, metalness: 0.4, roughness: 0.5 });
   const sides = [
     { len: FENCE_X * 2, x: 0, z: -FENCE_Z, rotY: 0 },
     { len: FENCE_X * 2, x: 0, z: FENCE_Z, rotY: 0 },
     { len: FENCE_Z * 2, x: -FENCE_X, z: 0, rotY: Math.PI / 2 },
     { len: FENCE_Z * 2, x: FENCE_X, z: 0, rotY: Math.PI / 2 },
   ];
+  // Each chain-link panel keeps its own mesh (the texture repeats to its own length), but the 32 posts
+  // and 4 rails are the same two shapes over and over: one instanced draw call each instead of 36.
+  const posts = [];
+  const rails = [];
   for (const s of sides) {
-    const grp = new THREE.Group();
-    grp.position.set(s.x, 0, s.z);
-    grp.rotation.y = s.rotY;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(s.len, FENCE_H), chainLinkMaterial(s.len, FENCE_H));
-    mesh.position.y = FENCE_H / 2;
-    grp.add(mesh);
-    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, s.len, 8), postMat);
-    rail.rotation.z = Math.PI / 2;
-    rail.position.y = FENCE_H;
-    grp.add(rail);
+    mesh.position.set(s.x, FENCE_H / 2, s.z);
+    mesh.rotation.y = s.rotY;
+    scene.add(mesh);
+    rails.push(s);
+    const along = new THREE.Vector3(Math.cos(s.rotY), 0, -Math.sin(s.rotY)); // the side's own length, in world axes
     const n = Math.max(1, Math.round(s.len / 3));
     for (let i = 0; i <= n; i++) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, FENCE_H, 8), postMat);
-      post.position.set(-s.len / 2 + (i * s.len) / n, FENCE_H / 2, 0);
-      grp.add(post);
+      const d = -s.len / 2 + (i * s.len) / n;
+      posts.push(new THREE.Vector3(s.x + along.x * d, FENCE_H / 2, s.z + along.z * d));
     }
-    scene.add(grp);
   }
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+  const postIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.04, FENCE_H, 8), postMat, posts.length);
+  posts.forEach((p, i) => postIM.setMatrixAt(i, m.compose(p, q, one)));
+  // a unit cylinder stretched to each side's length, then laid on its side and turned with the side
+  const railIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 8), postMat, rails.length);
+  const lie = new THREE.Quaternion().setFromAxisAngle(AXIS_Z, Math.PI / 2);
+  const at = new THREE.Vector3();
+  const stretch = new THREE.Vector3();
+  rails.forEach((s, i) => {
+    q.setFromAxisAngle(AXIS_Y, s.rotY).multiply(lie);
+    railIM.setMatrixAt(i, m.compose(at.set(s.x, FENCE_H, s.z), q, stretch.set(1, s.len, 1)));
+  });
+  scene.add(postIM, railIM);
 }
 
 // a ring of trees beyond the fence
 {
-  const n = 80;
+  const n = gfx.trees;
   const trunks = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.14, 0.2, 1, 6),
-    new THREE.MeshStandardMaterial({ color: 0x5b4130, roughness: 1 }),
+    litMat({ color: 0x5b4130, roughness: 1 }),
     n
   );
   const crowns = new THREE.InstancedMesh(
     new THREE.ConeGeometry(1, 1, 8),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }),
+    litMat({ color: 0xffffff, roughness: 1, flatShading: true }),
     n
   );
   const m = new THREE.Matrix4();
@@ -304,29 +392,140 @@ function chainLinkMaterial(len, h) {
 }
 
 // ---------------------------------------------------------------- avatars
+// The paddle: a raw-carbon face with a thin line mark, a silver edge guard that runs down into the
+// throat, a black collar and a white wrapped grip. Built once, shared by both players. The origin is
+// the hand (the grip runs up from it) and the face looks along the paddle's own Z.
+const PADDLE = { halfW: 0.095, y0: 0.13, y1: 0.4, neck: 0.017, taper: 0.2, corner: 0.045 };
+// the outline of the head, drawn `d` inside the true edge (negative: outside it)
+function tracePaddle(path, d = 0) {
+  const { y0, taper } = PADDLE;
+  const w = PADDLE.halfW - d;
+  const top = PADDLE.y1 - d;
+  const n = PADDLE.neck - d * 0.6;
+  const r = Math.max(0.005, PADDLE.corner - d);
+  path.moveTo(n, y0);
+  path.bezierCurveTo(n, y0 + 0.035, w, taper - 0.04, w, taper); // the throat swells out into the head
+  path.lineTo(w, top - r);
+  path.quadraticCurveTo(w, top, w - r, top);
+  path.lineTo(-w + r, top);
+  path.quadraticCurveTo(-w, top, -w, top - r);
+  path.lineTo(-w, taper);
+  path.bezierCurveTo(-w, taper - 0.04, -n, y0 + 0.035, -n, y0);
+  path.closePath();
+  return path;
+}
+// the face: charcoal carbon weave, and the mark in thin pale lines
+function paddleFaceTexture() {
+  const W = 512;
+  const H = 728;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#434346';
+  g.fillRect(0, 0, W, H);
+  // a faint grain, so it doesn't read as flat plastic
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = `rgba(${srand(0, 1) < 0.5 ? '255,255,255' : '0,0,0'},${srand(0.015, 0.05).toFixed(3)})`;
+    g.fillRect(srand(0, W), srand(0, H), 2, 2);
+  }
+  const X = (u) => u * W;
+  const Y = (v) => v * H;
+  g.strokeStyle = 'rgba(232,234,236,0.92)';
+  g.lineWidth = 3;
+  g.lineCap = g.lineJoin = 'round';
+  // the long diagonal, top middle down to the right edge
+  g.beginPath();
+  g.moveTo(X(0.46), Y(0.04));
+  g.lineTo(X(0.99), Y(0.73));
+  g.stroke();
+  // the left stroke, turning back along its foot
+  g.beginPath();
+  g.moveTo(X(0.09), Y(0.15));
+  g.lineTo(X(0.57), Y(0.7));
+  g.lineTo(X(0.33), Y(0.7));
+  g.stroke();
+  // the open triangle tucked in beside it
+  g.beginPath();
+  g.moveTo(X(0.05), Y(0.465));
+  g.arcTo(X(0.21), Y(0.465), X(0.11), Y(0.64), 12);
+  g.arcTo(X(0.11), Y(0.64), X(0.5), Y(0.655), 12);
+  g.lineTo(X(0.5), Y(0.655));
+  g.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+// the grip: white overgrip, its edge winding round
+function paddleGripTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#f1f1ef';
+  g.fillRect(0, 0, 64, 256);
+  g.strokeStyle = 'rgba(120,124,130,0.75)';
+  g.lineWidth = 2.5;
+  for (let y = -32; y < 256; y += 32) {
+    g.beginPath();
+    g.moveTo(0, y);
+    g.lineTo(64, y + 32); // one turn of the wrap: the lines meet round the back
+    g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+let paddleParts = null;
+function buildPaddleParts() {
+  const { halfW, y0, y1 } = PADDLE;
+  // the face, with the picture stretched over the head's own box (front and back)
+  const FACE_T = 0.012;
+  const faceGeo = new THREE.ExtrudeGeometry(tracePaddle(new THREE.Shape(), 0.002), { depth: FACE_T, bevelEnabled: false, curveSegments: 20 });
+  faceGeo.translate(0, 0, -FACE_T / 2);
+  const pos = faceGeo.attributes.position;
+  const uv = faceGeo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + halfW) / (halfW * 2), (pos.getY(i) - y0) / (y1 - y0));
+  const faceMat = litMat({ map: paddleFaceTexture(), roughness: 0.85 });
+  const coreMat = litMat({ color: 0x232325, roughness: 0.9 });
+  // the edge guard: a band round the outline, standing a little proud of the face on both sides
+  const RIM_T = 0.017;
+  const rimShape = tracePaddle(new THREE.Shape(), -0.0035);
+  rimShape.holes.push(tracePaddle(new THREE.Path(), 0.004));
+  const rimGeo = new THREE.ExtrudeGeometry(rimShape, { depth: RIM_T, bevelEnabled: false, curveSegments: 20 });
+  rimGeo.translate(0, 0, -RIM_T / 2);
+  const rimMat = litMat({ color: 0xd6d9dd, roughness: 0.4, metalness: 0.25 });
+  const grip = paddleGripTexture();
+  grip.repeat.set(1, 1); // eight turns of the wrap down the handle
+  return {
+    faceGeo,
+    faceMats: [faceMat, coreMat], // (an extrusion's two groups: the flat ends, then the wall)
+    rimGeo,
+    rimMat,
+    gripGeo: new THREE.CylinderGeometry(0.0158, 0.0178, 0.112, 16),
+    gripMat: litMat({ map: grip, roughness: 0.9 }),
+    capGeo: new THREE.CylinderGeometry(0.0195, 0.0195, 0.009, 16),
+    capMat: litMat({ color: 0xeeeeec, roughness: 0.8 }),
+    collarGeo: new THREE.CylinderGeometry(0.0205, 0.019, 0.016, 16),
+    collarMat: litMat({ color: 0x17181a, roughness: 0.6 }),
+  };
+}
 function makePaddle(color, scale) {
+  const P = paddleParts || (paddleParts = buildPaddleParts());
   const group = new THREE.Group();
-  const w = 0.19;
-  const h = 0.2;
-  const r = 0.06;
-  const shape = new THREE.Shape();
-  shape.moveTo(-w / 2 + r, -h / 2);
-  shape.lineTo(w / 2 - r, -h / 2);
-  shape.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
-  shape.lineTo(w / 2, h / 2 - r);
-  shape.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2);
-  shape.lineTo(-w / 2 + r, h / 2);
-  shape.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r);
-  shape.lineTo(-w / 2, -h / 2 + r);
-  shape.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false });
-  geo.translate(0, 0.24, -0.007);
-  const face = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.45 }));
-  face.castShadow = true;
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.14, 10), new THREE.MeshStandardMaterial({ color: 0x1d232b }));
-  handle.position.y = 0.07;
-  handle.castShadow = true;
-  group.add(face, handle);
+  const add = (geo, mat, y = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.y = y;
+    m.castShadow = true;
+    group.add(m);
+    return m;
+  };
+  add(P.faceGeo, P.faceMats);
+  add(P.rimGeo, P.rimMat);
+  // a grip is wider than it is deep, like the handle under it
+  for (const m of [add(P.gripGeo, P.gripMat, 0.065), add(P.capGeo, P.capMat, 0.0045), add(P.collarGeo, P.collarMat, 0.126)]) m.scale.set(1.12, 1, 0.86);
   group.scale.setScalar(scale);
   scene.add(group);
   return group;
@@ -334,9 +533,9 @@ function makePaddle(color, scale) {
 
 function makeAvatar(color, paddleScale) {
   const g = new THREE.Group();
-  const shirt = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
-  const skin = new THREE.MeshStandardMaterial({ color: 0xf0c49c, roughness: 0.8 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x22313f, roughness: 0.8 });
+  const shirt = litMat({ color, roughness: 0.6 });
+  const skin = litMat({ color: 0xf0c49c, roughness: 0.8 });
+  const dark = litMat({ color: 0x22313f, roughness: 0.8 });
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.4, 6, 14), shirt);
   torso.position.y = 1.15;
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 20, 16), skin);
@@ -387,7 +586,7 @@ function placeArm(parts, sh, el, hd) {
 // ---------------------------------------------------------------- ball
 const ballMesh = new THREE.Mesh(
   new THREE.SphereGeometry(BALL_R, 20, 14),
-  new THREE.MeshStandardMaterial({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 })
+  litMat({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 })
 );
 ballMesh.castShadow = true;
 scene.add(ballMesh);
@@ -408,6 +607,171 @@ marker.rotation.x = -Math.PI / 2;
 marker.position.y = 0.016;
 marker.visible = false;
 scene.add(marker);
+
+// ---------------------------------------------------------------- painted-on shadows
+// With no shadow map (Low, or after easing down) the ball would float, and its shadow is how you read
+// depth in first person. Three soft discs on the court instead — under the ball and the two players —
+// one draw call each and no second pass over the scene.
+const blobs = new THREE.Group();
+blobs.visible = false;
+scene.add(blobs);
+const blobTex = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(0,0,0,0.5)');
+  grd.addColorStop(0.5, 'rgba(0,0,0,0.26)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+})();
+function makeBlob(r) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(r * 2, r * 2),
+    new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false })
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = 0.015;
+  blobs.add(m);
+  return m;
+}
+const ballBlob = makeBlob(0.1);
+const playerBlob = makeBlob(0.33);
+const cpuBlob = makeBlob(0.33);
+
+function updateBlobs() {
+  if (!blobs.visible) return;
+  // the ball's disc spreads and fades as it climbs, the way the real one did
+  const h = Math.max(0, ballMesh.position.y);
+  ballBlob.visible = ball.state !== 'hidden';
+  ballBlob.position.set(ballMesh.position.x, 0.015, ballMesh.position.z);
+  ballBlob.scale.setScalar(1 + h * 0.5);
+  ballBlob.material.opacity = clamp(1 - h / 7, 0.12, 1);
+  playerBlob.position.set(player.pos.x, 0.015, player.pos.z);
+  if (train.on) cpuBlob.position.set(machine.pos.x, 0.015, machine.pos.z);
+  else cpuBlob.position.set(cpu.pos.x, 0.015, cpu.pos.z);
+}
+
+// ---------------------------------------------------------------- applying the quality
+const _lean = new WeakMap(); // a physically based material -> its Lambert stand-in
+const _rich = new WeakMap(); // and back again
+function leanMaterial(m) {
+  if (!m || !m.isMeshStandardMaterial) return m;
+  let n = _lean.get(m);
+  if (!n) {
+    n = new THREE.MeshLambertMaterial({
+      color: m.color,
+      map: m.map,
+      emissive: m.emissive,
+      transparent: m.transparent,
+      opacity: m.opacity,
+      side: m.side,
+      alphaTest: m.alphaTest,
+      depthWrite: m.depthWrite,
+      flatShading: m.flatShading,
+      wireframe: m.wireframe,
+      fog: m.fog,
+    });
+    _lean.set(m, n);
+    _rich.set(n, m);
+  }
+  return n;
+}
+// Changing the tier mid-match swaps the materials where they stand, so nothing reloads and the phone
+// stays connected. Multisampling is the one exception: it is fixed when the WebGL context is made, so
+// that part of a change only lands on the next load.
+function applyMaterials() {
+  scene.traverse((o) => {
+    if (!o.material) return;
+    const swap = (m) => (gfx.cheap ? leanMaterial(m) : _rich.get(m) || m);
+    o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
+  });
+}
+
+let frameMin = 0; // ms between drawings when the rate is capped (0 = draw every frame offered)
+let paceBudget = 24; // ms over which a drawing counts as slow
+const pace = { n: 0, slow: 0, bad: 0, until: 0, from: 0 }; // the window watchPace() is judging
+// What the tier and the live step add up to. Called at startup, on resize, and when either changes.
+function applyGfx(first) {
+  const L = GFX_LADDER[gfxStep];
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  // the tightest of three limits — the screen's own ratio, the tier's cap and the tier's pixel
+  // budget — and then the live step's share of that (High has no budget, so this is its only lever)
+  const budget = Math.sqrt(gfx.maxPixels / Math.max(1, w * h));
+  const ratio = clamp(Math.min(window.devicePixelRatio, gfx.dprCap, budget) * L.scale, 0.3, 2);
+  renderer.setPixelRatio(ratio);
+  renderer.setSize(w, h);
+  gfxNote = `${Math.round(w * ratio)}×${Math.round(h * ratio)}`;
+
+  const shadows = gfx.shadow > 0 && L.shadows;
+  if (renderer.shadowMap.enabled !== shadows) {
+    renderer.shadowMap.enabled = shadows;
+    // three.js keeps a compiled shader per material: they have to be rebuilt without the shadow in it
+    scene.traverse((o) => {
+      for (const m of o.material ? [].concat(o.material) : []) m.needsUpdate = true;
+    });
+  }
+  sun.castShadow = shadows;
+  renderer.shadowMap.autoUpdate = shadows && gfx.shadowEvery <= 1;
+  if (shadows) renderer.shadowMap.needsUpdate = true; // draw it once now, whatever the cadence is
+  blobs.visible = !shadows;
+
+  const cap = L.fps || gfx.fpsCap;
+  frameMin = cap ? 1000 / cap - 1.5 : 0;
+  paceBudget = (cap ? 1000 / cap : 1000 / 60) * 1.45;
+  document.documentElement.dataset.gfx = gfx.id;
+  document.documentElement.classList.toggle('lean', gfx.cheap || !shadows); // the HUD drops its blur
+  if (first) pace.until = performance.now() + 3000; // let the shaders compile before judging anything
+}
+
+// Frames the screen cannot deliver are worse than a simpler picture, so watch what they really cost
+// and ease down a step when a run of them is too slow. Two bad runs in a row are needed, so one
+// hiccup — a shader compiling, the phone reconnecting — does not count.
+function watchPace(ms, now) {
+  if (gfxStep >= GFX_LADDER.length - 1 || now < pace.until) return;
+  // A gap this long is not a slow frame, it is a stall: another tab in front (where the browser all
+  // but stops us), a tab just brought back, a long pause somewhere. Forget the window rather than
+  // take the blame for it — a screen that really manages less than one frame a second is past saving.
+  if (document.hidden || ms > 1000) {
+    pace.n = pace.slow = 0;
+    return;
+  }
+  if (!pace.n) pace.from = now;
+  pace.n++;
+  if (ms > paceBudget) pace.slow++;
+  // judge by the clock, not by a count of frames: on a screen managing ten a second, waiting for
+  // ninety of them would leave it struggling for the best part of a minute
+  if (now - pace.from < 1500 || pace.n < 12) return;
+  const share = pace.slow / pace.n;
+  pace.n = pace.slow = 0;
+  if (share < 0.35) {
+    pace.bad = 0;
+    return;
+  }
+  // the first step waits for a second bad spell, in case the first was a hiccup; after that the
+  // device has shown what it is, so each further step goes on one
+  if (++pace.bad < (gfxStep ? 1 : 2)) return;
+  pace.bad = 0;
+  gfxStep++;
+  applyGfx();
+  pace.until = now + 2000; // let it settle before judging again
+}
+
+// graphics quality: Low .. High (see GFX_TIERS). Q on the monitor, or Graphics on the phone.
+function setGfx(t) {
+  if (!t) return;
+  gfx = t;
+  gfxStep = 0;
+  localStorage.setItem(GFX_KEY, t.id);
+  applyMaterials();
+  applyGfx();
+  banner(`Graphics: ${t.name}`, t.id === 'low' ? 'Fewer pixels, no shadows — for a TV' : `${gfxNote}`, 1300);
+  send({ t: 'gfx-state', gfx: t.id });
+}
+applyGfx(true);
 
 // ---------------------------------------------------------------- hit guide (optional: G or the phone)
 // A ring where your paddle should meet the ball (drawn on screen, see #guide), an outer ring that
@@ -1232,8 +1596,8 @@ function startMatch() {
   phase = 'play';
   hide('setup');
   if (ctrl.source !== 'none') hide('lobby'); // no paddle (the phone dropped out): keep showing how to connect
-  show('score');
   show('court');
+  applyTrainScene(); // the score, and the opponent back at the far end (after a warm-up)
   setStance(0);
   if (ctrl.source === 'none') pause.mine = 'gone'; // no paddle (the phone dropped out): it waits for one
   if (pause.mine && vsPeer()) peerSend({ k: 'pause' }); // (said again: theirs may have been over when we paused)
@@ -1290,6 +1654,9 @@ function haltPlay() {
   marker.visible = false;
   nextServeAt = cpuServeAt = Infinity;
   net.pendingCall = null;
+  // training: the ball in flight is fed again, and the machine waits
+  train.cur = train.next = null;
+  train.feedAt = train.drillAt = Infinity;
   setStance(0); // every point starts at the baseline
 }
 
@@ -1313,6 +1680,10 @@ function goOn() {
     banner(`Waiting for ${esc(net.peerName)}`, 'Starts when both paddles are ready', 0);
     return;
   }
+  if (train.on) {
+    trainResume();
+    return;
+  }
   setupServe();
   if (cpuServeAt < Infinity) cpuServeAt = clock + 3;
   banner('Back on!', match.server === 'P' ? 'Your serve' : `${esc(oppName())} serves`, 1800);
@@ -1329,8 +1700,8 @@ function phoneGone() {
   pauseMine('gone');
   if (pause.mine) hide('setup');
   // back to the code to scan (with the match link too, if a friend is in it)
-  lobbyStep(net.state !== 'off' ? 'friend' : 'cpu');
-  lobbyNote(pause.mine ? 'Match paused: phone disconnected. Scan again to carry on.' : 'Phone disconnected. Scan again to keep playing.');
+  lobbyStep(net.state !== 'off' ? 'friend' : train.on ? 'train' : 'cpu');
+  lobbyNote(pause.mine ? `${train.on ? 'Warm-up' : 'Match'} paused: phone disconnected. Scan again to carry on.` : 'Phone disconnected. Scan again to keep playing.');
   show('lobby');
 }
 
@@ -1459,6 +1830,7 @@ function tryPlayerHit(b0, b1, p0, p1) {
 
 function playerHit(contact, offCenter) {
   const p = clamp((ctrl.swingPeak - 2) / 13, 0, 1);
+  const inAir = rally.bounces === 0; // taken before it bounced (training wants to know)
   // aim from contact timing: meet the ball early (out in front) = cross-court,
   // late (beside you) = down the line / inside-out. Works the same for forehand and backhand.
   const armYaw = Math.atan2(ctrl.dir.x, -ctrl.dir.z);
@@ -1502,6 +1874,7 @@ function playerHit(contact, offCenter) {
   hitCooldown = 0.25;
   net.pendingCall = null;
   if (vsPeer()) peerSend({ k: 'hit', b: [ball.x, ball.y, ball.z, ball.vx, ball.vy, ball.vz], g: net.matchNo, n: rallyId(), s: smash ? 1 : 0 });
+  else if (train.on) trainOnHit(smash, inAir);
   else planCpu();
   lastHitSpeed = ctrl.swingPeak;
   lastHitSmash = smash;
@@ -1597,6 +1970,464 @@ function smashFx(text, sub = '', theirs = false) {
   $('banner').classList.toggle('theirs', theirs);
   sfx(140, 0.3, 'sawtooth', 0.28);
   sfx(980, 0.09, 'square', 0.22);
+}
+
+// ---------------------------------------------------------------- training (the ball machine)
+// A warm-up before the match, and a workout in disguise: no opponent, a ball machine at the far end
+// that fires one ball after another through a set of drills. Each drill is one kind of swing, repeated:
+// short soft ones at the net, big strong ones from the baseline, volleys, overheads, then combinations.
+// The green patch on the far court is where the ball should land. Every ball is marked: on target
+// (in the green), in (over the net and in the court) or a miss, with a word on what to change.
+// The level (Easy, Normal, Pro) sets how fast the balls come and how short the rest between them is.
+// Picked on the start screen (Training), with T on the monitor or Training on the phone.
+//   stance - where you stand for it (see STANCES); the drill moves you there
+//   mz     - where the machine rolls to, to fire it
+//   air    - it may be taken before it bounces (the others have to bounce, as a serve does)
+//   zone   - the green: from .. to, in metres past the net
+const SHOTS = {
+  dink: { stance: 2, mz: -2.9, air: false, zone: [0, 3.2] },
+  volley: { stance: 2, mz: -4.2, air: true, zone: [KITCHEN, HALF_L] },
+  drive: { stance: 0, mz: -6.0, air: false, zone: [3.6, HALF_L] },
+  smash: { stance: 1, mz: -4.2, air: true, zone: [0, HALF_L] },
+};
+// seq: the balls of the drill, round and round. 'drive:F' = a drive to your forehand, B = backhand,
+// FW / BW = wide to that side (you run for it), M = down the middle.
+const DRILLS = [
+  { name: 'Soft touch', tip: 'At the net · a short, soft swing · drop it in the green', n: 8, seq: ['dink:F', 'dink:B'] },
+  { name: 'Volleys', tip: 'At the net · punch it out of the air, before it bounces', n: 8, seq: ['volley:F', 'volley:B'] },
+  { name: 'Forehand drives', tip: 'Baseline · a big, strong swing · land it deep, in the green', n: 8, seq: ['drive:F'] },
+  { name: 'Backhand drives', tip: 'Baseline · across your body · strong and deep', n: 8, seq: ['drive:B'] },
+  { name: 'Side to side', tip: 'Baseline · wide one side, wide the other · keep swinging', n: 10, seq: ['drive:FW', 'drive:BW'] },
+  { name: 'Soft, then strong', tip: 'A soft one at the net, then a strong one from the baseline', n: 10, seq: ['dink:F', 'drive:F', 'dink:B', 'drive:B'] },
+  { name: 'Overheads', tip: 'Mid-court · paddle up, then swing down hard', n: 6, seq: ['smash:M'] },
+  { name: 'Mix it up', tip: 'Anything can come · watch where you are moved to, and the green', n: 12, seq: null },
+];
+const MIX = ['dink:F', 'dink:B', 'volley:F', 'volley:B', 'drive:F', 'drive:B', 'drive:FW', 'drive:BW', 'smash:M'];
+
+// cur: the ball in play { type, side, wide, fedAt, hit, air, smash }; next: the one the machine is about to fire
+const train = {
+  on: false,
+  drill: 0,
+  ball: 0, // balls of this drill done with
+  results: [], // of this drill: 'target' | 'in' | 'miss'
+  cur: null,
+  next: null,
+  feedAt: Infinity,
+  drillAt: Infinity, // when the next drill starts (or the warm-up ends)
+  cued: false,
+  done: false,
+  startAt: 0,
+  endAt: 0,
+  balls: 0,
+  inCount: 0,
+  target: 0,
+  streak: 0,
+  top: 0, // fastest swing that hit a ball, m/s
+};
+
+// the machine: a box on wheels with a hopper of balls on top and a barrel that turns to aim
+const MUZZLE_Y = 0.68;
+const MUZZLE_Z = 0.62;
+const machine = (() => {
+  const group = new THREE.Group();
+  const mesh = (geo, mat, x, y, z, parent = group) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    parent.add(m);
+    return m;
+  };
+  const teal = litMat({ color: 0x1f7f86, roughness: 0.55 });
+  const dark = litMat({ color: 0x1d232b, roughness: 0.7 });
+  const trim = litMat({ color: 0xff7a1a, roughness: 0.5, side: THREE.DoubleSide });
+  const yellow = litMat({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 });
+  mesh(new THREE.BoxGeometry(0.62, 0.08, 0.68), dark, 0, 0.24, 0);
+  mesh(new THREE.BoxGeometry(0.56, 0.5, 0.6), teal, 0, 0.53, 0);
+  for (const x of [-0.34, 0.34]) mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.07, 18), dark, x, 0.14, -0.14).rotation.z = Math.PI / 2;
+  mesh(new THREE.SphereGeometry(0.06, 10, 8), dark, 0, 0.06, 0.26);
+  mesh(new THREE.CylinderGeometry(0.32, 0.2, 0.3, 18, 1, true), trim, 0, 0.93, -0.04);
+  for (const [x, y, z] of [[-0.12, 0.98, -0.1], [0.1, 0.99, -0.12], [0, 0.97, 0.08], [0.13, 1.03, 0.04], [-0.1, 1.04, 0.02]]) {
+    mesh(new THREE.SphereGeometry(BALL_R * 1.5, 10, 8), yellow, x, y, z);
+  }
+  // the head turns and tilts to aim; the barrel points along its +Z (toward you)
+  const head = new THREE.Group();
+  head.position.set(0, 0.62, 0.3);
+  head.rotation.order = 'YXZ';
+  group.add(head);
+  mesh(new THREE.BoxGeometry(0.2, 0.2, 0.1), dark, 0, 0, 0, head);
+  mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.34, 14), dark, 0, 0, 0.17, head).rotation.x = Math.PI / 2;
+  // a lamp on the front: orange just before it fires
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 8), new THREE.MeshBasicMaterial({ color: 0x2bd47d }));
+  lamp.position.set(0.2, 0.7, 0.31);
+  group.add(lamp);
+  group.visible = false;
+  scene.add(group);
+  return { group, head, lamp, pos: new THREE.Vector3(0, 0, SHOTS.drive.mz), goalZ: SHOTS.drive.mz, kick: 0 };
+})();
+
+// the green: where the ball should land
+const zoneMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1),
+  new THREE.MeshBasicMaterial({ color: 0x3dff8a, transparent: true, opacity: 0.45, depthWrite: false })
+);
+zoneMesh.rotation.x = -Math.PI / 2;
+// From the baseline the far court is a thin strip on screen, so a low see-through ribbon stands along each
+// edge of the green as well: upright, it shows from anywhere. (The ball goes straight through it.)
+const ZONE_WALL = 0.3;
+const zoneWalls = [0, 1, 2, 3].map(() => {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({ color: 0x3dff8a, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide })
+  );
+  m.position.y = ZONE_WALL / 2;
+  return m;
+});
+zoneWalls[2].rotation.y = zoneWalls[3].rotation.y = Math.PI / 2;
+const zoneBox = new THREE.Group();
+zoneBox.add(zoneMesh, ...zoneWalls);
+zoneBox.visible = false;
+scene.add(zoneBox);
+// near .. far: metres past the net
+function placeZone(near, far) {
+  const w = HALF_W * 2;
+  zoneMesh.scale.set(w, far - near, 1);
+  zoneMesh.position.set(0, 0.014, -(near + far) / 2);
+  zoneWalls[0].scale.set(w, ZONE_WALL, 1);
+  zoneWalls[0].position.z = -near;
+  zoneWalls[0].visible = near > 0.1; // (not along the net itself)
+  zoneWalls[1].scale.set(w, ZONE_WALL, 1);
+  zoneWalls[1].position.z = -far;
+  for (const i of [2, 3]) {
+    zoneWalls[i].scale.set(far - near, ZONE_WALL, 1);
+    zoneWalls[i].position.set(i === 2 ? -HALF_W : HALF_W, ZONE_WALL / 2, -(near + far) / 2);
+  }
+  zoneBox.visible = true;
+}
+// and a ring where yours did land: green on target, yellow in, red out
+const landMark = new THREE.Mesh(
+  new THREE.RingGeometry(0.12, 0.2, 32),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false })
+);
+landMark.rotation.x = -Math.PI / 2;
+landMark.position.y = 0.018;
+landMark.visible = false;
+scene.add(landMark);
+
+function setAvatarVisible(av, v) {
+  av.group.visible = v;
+  av.paddle.visible = v;
+  for (const arm of [av.arm, av.off]) for (const m of Object.values(arm)) m.visible = v;
+}
+
+// what the mode shows: the machine or the opponent, the drill panel or the score
+function applyTrainScene() {
+  const on = train.on;
+  machine.group.visible = on;
+  setAvatarVisible(cpu.avatar, !on);
+  if (!on) zoneBox.visible = landMark.visible = false;
+  $('train').classList.toggle('hidden', !on || phase !== 'play');
+  $('score').classList.toggle('hidden', on || phase !== 'play');
+}
+
+// Training on or off: Training on the start screen, T on the monitor, Training on the phone. In the middle
+// of play it starts the other one at once (a warm-up, or a match against the CPU). Not during an online match.
+function setTraining(on) {
+  on = !!on && !vsPeer();
+  if (train.on !== on) {
+    train.on = on;
+    applyTrainScene();
+    if (lobby.step === 'cpu' || lobby.step === 'train') lobbyStep(on ? 'train' : 'cpu');
+    if (phase === 'play') {
+      if (on) startTraining();
+      else startMatch();
+    }
+  }
+  send({ t: 'mode-state', train: train.on });
+}
+
+// R, Restart warm-up on the phone, a hard swing after the last drill, or Play on the phone
+function startTraining() {
+  Object.assign(match, { you: 0, cpu: 0, server: 'A', over: false }); // (no serve of yours to wait for)
+  phase = 'play';
+  hide('setup');
+  if (ctrl.source !== 'none') hide('lobby');
+  show('court');
+  applyTrainScene();
+  Object.assign(rally, { lastHitter: null, bounces: 0, hits: 0, smash: false });
+  Object.assign(train, { drill: 0, ball: 0, results: [], cur: null, next: null, feedAt: Infinity, drillAt: Infinity, cued: false, done: false });
+  Object.assign(train, { startAt: clock, endAt: 0, balls: 0, inCount: 0, target: 0, streak: 0, top: 0 });
+  ball.state = 'hidden';
+  nextServeAt = cpuServeAt = Infinity;
+  player.plan = cpu.plan = null;
+  marker.visible = false;
+  setStance(0);
+  renderTrain();
+  if (ctrl.source === 'none') pause.mine = 'gone'; // no paddle (the phone dropped out): it waits for one
+  if (paused()) {
+    haltPlay();
+    afterBanner();
+  } else beginDrill(0);
+  sendTrainScore('Warm-up!');
+  renderOnline();
+}
+
+function beginDrill(i) {
+  const d = DRILLS[i];
+  Object.assign(train, { drill: i, ball: 0, results: [], cur: null, drillAt: Infinity });
+  banner(esc(d.name), `${i + 1} of ${DRILLS.length} · ${esc(d.tip)}`, 2600);
+  sfx(523, 0.12, 'triangle', 0.18);
+  renderTrain();
+  queueBall(2.4);
+}
+
+// the next ball of the drill: you are moved to where it is played from, the machine rolls to where it
+// fires from, and the green moves to where the ball should go
+function queueBall(delay, again = null) {
+  const d = DRILLS[train.drill];
+  const code = again ? null : d.seq ? d.seq[train.ball % d.seq.length] : MIX[Math.floor(Math.random() * MIX.length)];
+  const next = again || { type: code.split(':')[0], side: code.split(':')[1][0], wide: code.endsWith('W') };
+  const shot = SHOTS[next.type];
+  train.next = next;
+  train.feedAt = clock + Math.max(1, delay);
+  train.cued = false;
+  machine.goalZ = shot.mz;
+  setStance(shot.stance);
+  placeZone(shot.zone[0], shot.zone[1]);
+}
+
+const _feedFrom = new THREE.Vector3();
+function feedBall() {
+  const s = train.next;
+  train.next = null;
+  const k = assist.feedPace;
+  const from = _feedFrom.set(machine.pos.x, MUZZLE_Y, machine.pos.z + MUZZLE_Z);
+  const side = s.side === 'F' ? ctrl.hand : s.side === 'B' ? -ctrl.hand : 0; // your forehand is on your paddle hand's side
+  const lat = side ? side * (s.wide ? rand(2.0, 2.4) : rand(1.0, 1.5)) : rand(-0.5, 0.5);
+  let v;
+  if (s.type === 'dink') v = solveShot(from, lat * 0.7, rand(1.0, 1.6), 4.2 * k); // short and slow, into your kitchen
+  else if (s.type === 'volley') v = solveShot(from, lat * 0.9, 4.8, 9.5 * k); // flat, chest high as it reaches you at the net
+  else if (s.type === 'smash') v = solveLob(from, lat, rand(3.0, 3.8), rand(3.6, 4.2)); // popped up, to hit down on
+  else v = solveShot(from, lat, rand(3.2, 4.0), rand(8, 9.5) * k); // deep, with some air under it: it comes up about waist high at the baseline
+  Object.assign(ball, { x: from.x, y: from.y, z: from.z, vx: v.vx, vy: v.vy, vz: v.vz, state: 'live' });
+  // (hits: 1 = it has to bounce, like a serve; 3 = it can be taken out of the air)
+  Object.assign(rally, { lastHitter: 'A', bounces: 0, hits: SHOTS[s.type].air ? 3 : 1, smash: false });
+  train.cur = { ...s, fedAt: clock, hit: false, air: false, smash: false };
+  trail.material.color.setHex(TRAIL_COLOR);
+  machine.kick = 1;
+  sfx(170, 0.1, 'triangle', 0.3);
+  sfx(90, 0.16, 'sine', 0.25);
+  planPlayer();
+}
+
+// every frame of a warm-up that isn't paused
+function trainTick() {
+  if (train.done) return;
+  if (clock >= train.drillAt) {
+    train.drillAt = Infinity;
+    if (train.drill + 1 < DRILLS.length) beginDrill(train.drill + 1);
+    else finishTraining();
+    return;
+  }
+  const c = train.cur;
+  if (c && ball.state === 'live' && clock - c.fedAt > 7) trainResult('miss', 'Missed it'); // (stuck somewhere)
+  if (!train.next) return;
+  if (!train.cued && clock >= train.feedAt - 0.55) {
+    train.cued = true; // the lamp goes orange and it beeps: here it comes
+    sfx(700, 0.07, 'sine', 0.12);
+  }
+  if (clock >= train.feedAt && Math.abs(machine.pos.z - machine.goalZ) < 0.02) feedBall();
+}
+
+// the rules of a warm-up, in place of rules(): no points, each ball is marked
+function trainRules(ev) {
+  const c = train.cur;
+  if (!c) return;
+  const netted = ev.cross && Math.abs(ball.x) < NET_POST_X + 0.05 && ball.y - BALL_R < netHeightAt(ball.x);
+  if (rally.lastHitter === 'A') {
+    // the machine's ball, on its way to you
+    if (netted || (ev.bounce && ball.z < 0)) {
+      // a dud (it shouldn't happen): the same ball again, not counted
+      train.cur = null;
+      ball.state = 'hidden';
+      queueBall(1, { type: c.type, side: c.side, wide: c.wide });
+      return;
+    }
+    if (ev.bounce) rally.bounces++;
+    // twice on the ground, into the fence, or well past you: gone
+    if (ev.fence || rally.bounces >= 2 || (ball.vz > 0 && ball.z > player.pos.z + 1.5)) {
+      trainResult('miss', train.streak <= -2 ? 'Missed it · swing through the ball' : 'Missed it');
+    }
+    return;
+  }
+  // yours, on its way back
+  if (netted) {
+    ball.z = BALL_R + 0.02;
+    ball.vz = 0.4;
+    ball.vx *= 0.3;
+    ball.vy = Math.min(0, ball.vy);
+    sfx(180, 0.12, 'sine', 0.25);
+    trainResult('miss', c.type === 'dink' ? 'Into the net · lift it a little' : 'Into the net');
+    return;
+  }
+  if (ev.fence) {
+    trainResult('miss', 'Out · too long');
+    return;
+  }
+  if (!ev.bounce) return;
+  if (ball.z > 0) {
+    trainResult('miss', 'Short of the net');
+    return;
+  }
+  // where it landed
+  const depth = -ball.z;
+  const [near, far] = SHOTS[c.type].zone;
+  let kind = 'in';
+  let text = 'In';
+  if (!inBounds(ball)) {
+    kind = 'miss';
+    text = Math.abs(ball.x) > HALF_W + BALL_R ? 'Out · wide' : c.type === 'dink' ? 'Out · much softer' : 'Out · too long';
+  } else if (c.type === 'smash') {
+    if (c.smash) kind = 'target';
+    else text = 'In · paddle up, swing down harder';
+  } else if (c.type === 'volley' && !c.air) text = 'In · take it before it bounces';
+  else if (depth >= near && depth <= far) kind = 'target';
+  else if (c.type === 'dink') text = 'In · softer, drop it shorter';
+  else if (c.type === 'drive') text = 'In · swing harder, hit it deeper';
+  else text = 'In · punch it deeper';
+  landMark.position.x = ball.x;
+  landMark.position.z = ball.z;
+  landMark.material.color.setHex(kind === 'target' ? 0x2bd47d : kind === 'in' ? 0xffcc33 : 0xff5a5a);
+  landMark.material.opacity = 0.95;
+  landMark.visible = true;
+  trainResult(kind, text);
+}
+
+// from playerHit: the ball in play was hit
+function trainOnHit(smash, inAir) {
+  const c = train.cur;
+  if (!c) return;
+  Object.assign(c, { hit: true, air: inAir, smash, fedAt: clock }); // (fedAt: the 7 seconds start again)
+  train.top = Math.max(train.top, ctrl.swingPeak);
+}
+
+// the ball in play is done with: mark it, say so, and line up the next one (or the next drill)
+function trainResult(kind, text) {
+  if (!train.cur) return;
+  const d = DRILLS[train.drill];
+  train.cur = null;
+  ball.state = 'dead'; // it rolls on until the next one is fired
+  player.plan = null;
+  marker.visible = false;
+  train.results.push(kind);
+  train.ball++;
+  train.balls++;
+  if (kind !== 'miss') train.inCount++;
+  if (kind === 'target') {
+    train.target++;
+    train.streak = Math.max(0, train.streak) + 1;
+    text = train.streak >= 3 ? `On target · ${train.streak} in a row!` : 'On target!';
+    sfx(880, 0.1, 'triangle', 0.2);
+    setTimeout(() => sfx(1320, 0.14, 'triangle', 0.18), 80);
+  } else {
+    train.streak = Math.min(0, train.streak) - 1; // below zero: balls since the last one on target
+    if (kind === 'in') sfx(620, 0.09, 'triangle', 0.14);
+    else sfx(200, 0.14, 'sine', 0.14);
+  }
+  toast(text, 1300);
+  renderTrain();
+  sendTrainScore(text);
+  if (train.ball >= d.n) {
+    // the drill is done: how it went, then the next
+    zoneBox.visible = false;
+    train.drillAt = clock + 2.2;
+    const hit = train.results.filter((r) => r !== 'miss').length;
+    const on = train.results.filter((r) => r === 'target').length;
+    setTimeout(() => {
+      if (train.on && phase === 'play' && train.drillAt < Infinity) banner(`${on} of ${d.n} on target`, `${esc(d.name)} · ${hit} in`, 1300);
+    }, 700);
+  } else queueBall(assist.feedGap);
+}
+
+// the paddle is back after a pause: the ball that was cut off comes again
+function trainResume() {
+  if (train.done) return;
+  const d = DRILLS[train.drill];
+  renderTrain();
+  banner('Back on!', esc(d.name), 1800);
+  if (train.ball >= d.n) train.drillAt = clock + 1;
+  else queueBall(2.5);
+}
+
+// N: on to the next drill (the balls left in this one aren't counted)
+function skipDrill() {
+  if (!train.on || phase !== 'play' || train.done || paused()) return;
+  train.cur = train.next = null;
+  train.feedAt = Infinity;
+  ball.state = 'hidden';
+  player.plan = null;
+  if (train.drill + 1 < DRILLS.length) beginDrill(train.drill + 1);
+  else finishTraining();
+}
+
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function finishTraining() {
+  train.done = true;
+  train.endAt = clock;
+  train.cur = train.next = null;
+  train.feedAt = train.drillAt = Infinity;
+  zoneBox.visible = false;
+  // (match.over: a hard swing, or R, starts it again, as after a match)
+  match.over = true;
+  match.overAt = clock;
+  setStance(0);
+  const sum = `${train.inCount} of ${train.balls} in · ${train.target} on target · top swing ${Math.round(train.top * 3.6)} km/h · ${mmss(train.endAt - train.startAt)}`;
+  banner('WARM-UP DONE', `${sum}<br>Swing hard or press R to go again · T for a match`, 0);
+  sfxWin(true);
+  renderTrain();
+  sendTrainScore('Warm-up done!', true);
+}
+
+// the phone's score card: balls in, out of balls fired
+function sendTrainScore(msg, over = false) {
+  send({ t: 'score', you: train.inCount, cpu: train.balls, msg: train.done ? msg : `${DRILLS[train.drill].name} · ${msg}`, over, opp: 'BALLS' });
+}
+
+// the drill panel at the top: which drill, a dot for every ball of it, and the totals
+function renderTrain() {
+  const d = DRILLS[train.drill];
+  $('trStep').textContent = train.done ? 'Warm-up done' : `Warm-up · ${train.drill + 1} of ${DRILLS.length}`;
+  $('trName').textContent = d.name;
+  $('trTip').textContent = train.done ? `All ${DRILLS.length} drills done` : d.tip;
+  let dots = '';
+  for (let i = 0; i < d.n; i++) dots += `<i class="${train.results[i] || (i === train.results.length && !train.done ? 'now' : '')}"></i>`;
+  $('trDots').innerHTML = dots;
+  renderTrainStats();
+}
+function renderTrainStats() {
+  const t = (train.done ? train.endAt : clock) - train.startAt;
+  $('trStats').textContent = `On target ${train.target} · In ${train.inCount} of ${train.balls} · ${mmss(Math.max(0, t))}`;
+}
+
+const _aim = new THREE.Vector3();
+function drawMachine(dt) {
+  const m = machine;
+  // it rolls up and back between drills, and fires only once it has stopped
+  const dz = m.goalZ - m.pos.z;
+  m.pos.z += clamp(dz, -3.4 * dt, 3.4 * dt);
+  m.kick *= Math.exp(-dt * 9);
+  m.group.position.set(m.pos.x, 0, m.pos.z - m.kick * 0.07);
+  // the barrel follows you, a little up
+  _aim.set(player.pos.x - m.pos.x, 0, player.pos.z - m.pos.z);
+  m.head.rotation.y += (Math.atan2(_aim.x, _aim.z) - m.head.rotation.y) * (1 - Math.exp(-dt * 6));
+  const tilt = train.next && train.next.type === 'smash' ? 0.9 : 0.3;
+  m.head.rotation.x += (-tilt - m.head.rotation.x) * (1 - Math.exp(-dt * 6));
+  m.lamp.material.color.setHex(train.next && train.cued ? 0xff7a1a : 0x2bd47d);
+  // the green breathes a little, and the ring where your ball landed fades
+  zoneMesh.material.opacity = 0.42 + 0.08 * Math.sin(clock * 3); // (strong: up at the net you see it through the net)
+  if (landMark.visible) {
+    landMark.material.opacity -= dt * 0.7;
+    if (landMark.material.opacity <= 0) landMark.visible = false;
+  }
 }
 
 // ---------------------------------------------------------------- per-frame updates
@@ -1935,6 +2766,7 @@ function updateCamera(dt) {
   const pov = phase !== 'setup' && view.mode === 'pov';
   player.avatar.head.visible = !pov;
   player.avatar.cap.visible = !pov;
+  playerBlob.visible = !pov; // your own disc sits right under the camera: a smudge, and no help
   let fov = CHASE_FOV + (viewWidth.fov - VIEW_WIDTHS[0].fov) * 0.75;
   if (phase === 'setup') {
     // calibration: look over your own shoulder so you can see the arm and the reach you sweep
@@ -2062,10 +2894,12 @@ function updateStatus() {
   else if (ctrl.source === 'mouse') ctrlEl.innerHTML = '<span class="pill ok"></span>Mouse';
   else ctrlEl.innerHTML = '<span class="pill"></span>Waiting for phone';
   $('stArm').textContent = `${Math.round(ctrl.armLen * 100)} cm${ctrl.armSource === 'measured' ? ' · measured' : ''}`;
-  $('stAssist').textContent = assist.name;
+  $('stAssist').textContent = train.on ? `Machine · ${assist.name}` : assist.name;
+  if (train.on && phase === 'play') renderTrainStats();
   $('stZone').textContent = zone.name;
   $('stView').textContent = viewWidth.name;
   $('stGuide').textContent = guide.on ? 'On' : 'Off';
+  $('stGfx').textContent = `${gfx.name} · ${gfxNote}`;
   $('stSwing').textContent = `${Math.round(ctrl.swingPeak * 3.6)} km/h${lastHitSpeed ? ` · last ${Math.round(lastHitSpeed * 3.6)}${lastHitSmash ? ' smash' : ''}` : ''}`;
   $('stCourt').textContent = STANCES[player.stance].name;
   let online = 'Off';
@@ -2146,7 +2980,7 @@ setInterval(() => send({ t: 'ka' }), 30000);
 // goes straight between them. The server only carries the setup ('rtc' messages); until the link opens,
 // or if it can't be made, everything goes through the server as before.
 const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
-const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'ping']);
+const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'gfx', 'mode', 'ping']);
 const rtc = { pc: null, ch: null, early: [] };
 const rtcOpen = () => rtc.ch?.readyState === 'open';
 function rtcStop() {
@@ -2271,6 +3105,8 @@ function onMessage(m) {
       send({ t: 'guide-state', on: guide.on });
       send({ t: 'zone-state', zone: zone.id });
       send({ t: 'view-state', view: viewWidth.id });
+      send({ t: 'gfx-state', gfx: gfx.id });
+      send({ t: 'mode-state', train: train.on });
       send({ t: 'stance', n: player.stance });
       if (phase !== 'play') {
         phase = 'setup';
@@ -2355,8 +3191,14 @@ function onMessage(m) {
     case 'zone': // hit zone size picked on the phone
       setZone(HIT_ZONES.find((z) => z.id === m.zone));
       break;
+    case 'gfx': // graphics quality picked on the phone (a TV wants Low)
+      setGfx(GFX_TIERS.find((t) => t.id === m.gfx));
+      break;
     case 'view': // view width picked on the phone
       setViewWidth(VIEW_WIDTHS.find((w) => w.id === m.view));
+      break;
+    case 'mode': // Training switched on or off on the phone
+      setTraining(!!m.train);
       break;
     case 'step': // a step the phone felt (d: +1 toward the screen, -1 back), or its buttons
       if (Number.isInteger(m.to)) stepCourt(0, m.to);
@@ -2388,7 +3230,8 @@ const _remQ = new THREE.Quaternion();
 // R, New match on the phone, a hard swing after match point, or Play on the phone
 function newMatch() {
   if (!vsPeer()) {
-    startMatch();
+    if (train.on) startTraining();
+    else startMatch();
     return;
   }
   if (!net.sentReady || phase !== 'play') {
@@ -2455,6 +3298,12 @@ function onPaired(role, name) {
     joining: 0,
   });
   pause.theirs = false;
+  if (train.on) {
+    // a friend, found in the middle of a warm-up: the machine goes, the match is on
+    train.on = false;
+    applyTrainScene();
+    send({ t: 'mode-state', train: false });
+  }
   // their avatar starts from where the CPU's was
   remPose.dir.set(-cpu.armDir.x, cpu.armDir.y, -cpu.armDir.z);
   remPose.q.copy(cpu.avatar.paddle.quaternion);
@@ -2729,7 +3578,7 @@ function joinMatch(id) {
 // phone. The steps along the top (Pick, Scan, Swing) show how it works and where you are. A friend found,
 // or being waited for, means the friend step whatever was picked. /play?vs=cpu|friend (the home page's
 // buttons) and /play?join=CODE (a friend's link) skip the first step.
-const lobby = { step: 'pick' }; // pick | cpu | friend
+const lobby = { step: 'pick' }; // pick | cpu | friend | train
 function lobbyStep(step) {
   lobby.step = step;
   lobbyNote('');
@@ -2757,6 +3606,7 @@ function renderLobby() {
         ? `<span class="num">✓</span>Matched with ${esc(net.peerName)}`
         : 'Play a friend';
   $('lobbyBack').textContent = vsPeer() ? '← Leave match' : '← Back';
+  $('levelLabel').textContent = lobby.step === 'train' ? 'Ball machine' : 'CPU';
 }
 // CPU level: the buttons by the code, or keys 1 2 3
 function setLevel(n) {
@@ -2782,8 +3632,10 @@ function useMouse() {
 {
   // the page set the first step already (from the link, before this script loaded)
   const first = $('lobby').dataset.step;
-  if (['pick', 'cpu', 'friend'].includes(first)) lobby.step = first;
+  if (['pick', 'cpu', 'friend', 'train'].includes(first)) lobby.step = first;
   if (net.joinAsked) lobby.step = 'friend';
+  train.on = lobby.step === 'train'; // /play?vs=train
+  applyTrainScene();
   const q = new URLSearchParams(location.search);
   const vs = q.get('vs');
   if (vs != null) {
@@ -2791,8 +3643,13 @@ function useMouse() {
     const rest = q.toString();
     history.replaceState(null, '', location.pathname + (rest ? `?${rest}` : ''));
   }
-  $('pickCpu').addEventListener('click', () => lobbyStep('cpu'));
-  $('pickFriend').addEventListener('click', () => lobbyStep('friend'));
+  const pick = (step) => {
+    setTraining(step === 'train');
+    lobbyStep(step);
+  };
+  $('pickCpu').addEventListener('click', () => pick('cpu'));
+  $('pickFriend').addEventListener('click', () => pick('friend'));
+  $('pickTrain').addEventListener('click', () => pick('train'));
   $('lobbyBack').addEventListener('click', () => {
     if (net.state === 'off') return lobbyStep('pick');
     // in a match, or hosting one: leave it, back to host or join
@@ -2869,7 +3726,7 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (ASSIST[k]) {
     setLevel(Number(k));
-    banner(`CPU: ${assist.name}`, '', 800);
+    banner(`${train.on ? 'Ball machine' : 'CPU'}: ${assist.name}`, '', 800);
   } else if (k === 'h') {
     setZone(HIT_ZONES[(HIT_ZONES.indexOf(zone) + 1) % HIT_ZONES.length]); // cycle: smaller, then back to Large
   } else if (k === '-' || k === '_') {
@@ -2887,10 +3744,21 @@ window.addEventListener('keydown', (e) => {
     if (ctrl.source !== 'none') newMatch();
   } else if (k === 'g') {
     setGuide(!guide.on);
+  } else if (k === 'q') {
+    setGfx(GFX_TIERS[(GFX_TIERS.indexOf(gfx) + 1) % GFX_TIERS.length]); // Low, Medium, High, round again
   } else if (k === 'w' || k === 'arrowup') {
     stepCourt(1);
   } else if (k === 's' || k === 'arrowdown') {
     stepCourt(-1);
+  } else if (k === 't') {
+    // training (the ball machine) on or off
+    if (vsPeer()) toast('Leave the online match first');
+    else {
+      setTraining(!train.on);
+      if (phase !== 'play') banner(train.on ? 'Training' : 'Match', train.on ? 'A warm-up with the ball machine' : 'Against the computer', 1200);
+    }
+  } else if (k === 'n') {
+    skipDrill();
   } else if (k === 'o') {
     netUi.open = !netUi.open;
     renderOnline();
@@ -2923,7 +3791,11 @@ const _p0 = new THREE.Vector3();
 const _p1 = new THREE.Vector3();
 const _stepEv = { bounce: false, cross: false, fence: false };
 
+let shadowTick = 0;
+let lastDraw = performance.now();
+
 function frame(now) {
+  requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   clock += dt;
@@ -2936,8 +3808,11 @@ function frame(now) {
     // no paddle readings for a while: the phone is away (asleep, or behind another app)
     if (ctrl.source === 'phone' && !pause.mine && performance.now() - ctrl.lastO > PHONE_QUIET * 1000) pauseMine('quiet');
     if (!paused()) {
-      if (clock >= cpuServeAt) cpuServe();
-      if (clock >= nextServeAt && !match.over) setupServe();
+      if (train.on) trainTick();
+      else {
+        if (clock >= cpuServeAt) cpuServe();
+        if (clock >= nextServeAt && !match.over) setupServe();
+      }
     }
     if (match.over && clock - match.overAt > 2.5 && ctrl.swingPeak > 9) newMatch();
 
@@ -2951,24 +3826,35 @@ function frame(now) {
       if (ball.state === 'live' || ball.state === 'dead') {
         stepBall(ball, DT, _stepEv);
         if (_stepEv.bounce && Math.abs(ball.vy) > 0.5) sfx(260, 0.05, 'sine', 0.12);
-        if (ball.state === 'live') rules(_stepEv);
+        if (ball.state === 'live') (train.on ? trainRules : rules)(_stepEv);
       }
       _b1.set(ball.x, ball.y, ball.z);
       tryPlayerHit(_b0, _b1, _p0, _p1);
-      if (!vsPeer()) updateCpu(DT);
+      if (!vsPeer() && !train.on) updateCpu(DT);
     }
   }
 
   if (vsPeer()) {
     drawRemote(dt);
     netTick(now);
-  } else drawCpu(dt);
+  } else if (train.on) drawMachine(dt);
+  else drawCpu(dt);
   ballFix.multiplyScalar(Math.exp(-dt * 10));
   updateBallVisuals();
   updateCamera(dt);
+
+  // Capped (a TV holds 30 far more steadily than it wobbles around 45): only the drawing waits. The
+  // paddle, the physics and the camera above still run every frame the screen offers, so a swing is
+  // judged just as finely as at full rate — it is the GPU that cannot keep up, not this.
+  if (frameMin && now - lastDraw < frameMin) return;
+  watchPace(now - lastDraw, now);
+  lastDraw = now;
+
   updateGuide();
+  updateBlobs();
+  // the shadow map is a second pass over the whole scene; on the middle tier every other frame is plenty
+  if (renderer.shadowMap.enabled && !renderer.shadowMap.autoUpdate) renderer.shadowMap.needsUpdate = ++shadowTick % gfx.shadowEvery === 0;
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
 }
 
 // ---------------------------------------------------------------- start
@@ -2991,6 +3877,12 @@ window.__game = {
   cpu,
   view,
   onMessage,
+  renderer, // renderer.info.render.calls is the per-frame cost, when a screen is struggling
+  setGfx,
+  GFX_TIERS,
+  get gfx() {
+    return { tier: gfx.id, step: gfxStep, drawing: gfxNote, shadows: renderer.shadowMap.enabled, capped: frameMin > 0 };
+  },
   get phase() {
     return phase;
   },
@@ -3040,4 +3932,8 @@ window.__game = {
   solveLob,
   fx,
   cpuHit,
+  train,
+  machine,
+  setTraining,
+  DRILLS,
 };
