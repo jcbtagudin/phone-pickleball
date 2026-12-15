@@ -78,6 +78,38 @@
     .meter { height: 12px; background: rgba(255,255,255,0.1); border-radius: 6px; overflow: hidden; }
     .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), var(--accent)); }
     #flash { position: fixed; inset: 0; background: var(--accent); opacity: 0; pointer-events: none; transition: opacity 0.18s; }
+    /* scanning another screen's code from this page: the camera full screen, a square to aim with */
+    .scanBtn { display: flex; align-items: center; justify-content: center; gap: 10px; }
+    .scanBtn svg { width: 22px; height: 22px; flex: none; }
+    #scanner { position: fixed; inset: 0; z-index: 20; display: none; background: #000; overflow: hidden; touch-action: none; }
+    #scanner.on { display: block; }
+    #scanVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    #scanFrame { position: absolute; left: 50%; top: 44%; width: min(72vw, 48vh, 340px); height: min(72vw, 48vh, 340px); transform: translate(-50%, -50%); border-radius: 22px; box-shadow: 0 0 0 200vmax rgba(5, 14, 22, 0.6); }
+    #scanFrame i { position: absolute; width: 36px; height: 36px; border: 0 solid var(--accent); transition: border-color 0.15s; }
+    #scanFrame i:nth-child(1) { left: 0; top: 0; border-width: 5px 0 0 5px; border-top-left-radius: 22px; }
+    #scanFrame i:nth-child(2) { right: 0; top: 0; border-width: 5px 5px 0 0; border-top-right-radius: 22px; }
+    #scanFrame i:nth-child(3) { left: 0; bottom: 0; border-width: 0 0 5px 5px; border-bottom-left-radius: 22px; }
+    #scanFrame i:nth-child(4) { right: 0; bottom: 0; border-width: 0 5px 5px 0; border-bottom-right-radius: 22px; }
+    #scanFrame.got i { border-color: var(--ok); }
+    .scanTop, .scanBottom { position: absolute; left: 0; right: 0; padding-left: 22px; padding-right: 22px; display: flex; flex-direction: column; gap: 10px; }
+    .scanTop { top: 0; padding-top: max(20px, env(safe-area-inset-top)); text-align: center; }
+    .scanTop h1 { font-size: 26px; }
+    .scanTop p { color: var(--paper); }
+    .scanBottom { bottom: 0; padding-bottom: max(22px, env(safe-area-inset-bottom)); }
+    #scanStatus { text-align: center; font-size: 14px; min-height: 21px; color: var(--paper); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); }
+    #scanStatus.off { visibility: hidden; }
+    #scanType { display: flex; gap: 10px; }
+    #scanType input { flex: 1; min-width: 0; font: inherit; font-size: 20px; letter-spacing: 0.25em; text-align: center; text-transform: uppercase; padding: 12px; border-radius: 14px; border: 0; }
+    #scanType input::placeholder { letter-spacing: normal; text-transform: none; font-size: 16px; }
+    #scanType button { width: auto; padding: 12px 20px; font-size: 16px; }
+    #scanOther { display: none; flex-direction: column; gap: 10px; background: #13293a; }
+    #scanOther.on { display: flex; }
+    #scanOther p { color: var(--paper); }
+    /* the big screen's game closed (a new game there has a new code): scan that */
+    #gone { position: fixed; left: 14px; right: 14px; bottom: max(14px, env(safe-area-inset-bottom)); z-index: 6; display: none; flex-direction: column; gap: 12px; background: #13293a; border-radius: 18px; padding: 16px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+    #gone.on { display: flex; }
+    #gone p b { color: var(--paper); }
+    .note { background: rgba(255, 122, 26, 0.16); color: var(--paper); border-radius: 14px; padding: 12px 14px; font-size: 15px; }
     /* small phones: the swipe controls still fit */
     @media (max-height: 560px) {
       .arrow svg { width: 60px; height: 34px; }
@@ -130,6 +162,10 @@
     <div class="card" id="codeCard" style="display:none">
       <p style="margin-bottom:8px">Code on the big screen</p>
       <input id="codeInput" maxlength="4" autocapitalize="characters" style="width:100%;font-size:28px;letter-spacing:0.3em;text-align:center;padding:12px;border-radius:12px;border:0;text-transform:uppercase" />
+      <button class="ghost scanBtn" id="scanBtn" style="margin-top:12px">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></g><g fill="currentColor"><rect x="14" y="14" width="3" height="3" /><rect x="18" y="18" width="3" height="3" /></g></svg>
+        Scan the code
+      </button>
     </div>
     <p style="font-size:14px">Tip: rotation lock on, grip it tight.</p>
     <div class="err" id="startErr"></div>
@@ -138,7 +174,7 @@
 
   <!-- 1: body -->
   <section class="step" id="s-body">
-    <div class="prog" role="img" aria-label="Step 1 of 3"><i class="on"></i><i></i><i></i></div>
+    <div class="prog" role="img" aria-label="Step 1 of 4"><i class="on"></i><i></i><i></i><i></i></div>
     <h1>How tall are you?</h1>
     <p>It sets your reach.</p>
     <div class="big"><span id="hVal">170 cm</span><small id="armVal">Arm ≈ 68 cm</small></div>
@@ -152,9 +188,10 @@
 
   <!-- 2: center -->
   <section class="step" id="s-center">
-    <div class="prog" role="img" aria-label="Step 2 of 3"><i class="on"></i><i class="on"></i><i></i></div>
+    <div class="prog" role="img" aria-label="Step 2 of 4"><i class="on"></i><i class="on"></i><i></i><i></i></div>
     <h1>Point at the screen</h1>
     <p>Arm straight, top of the phone toward the screen.</p>
+    <p class="note" id="centerNote" style="display:none"></p>
     <!-- the top of the phone, aimed at the screen -->
     <svg class="pic" viewBox="0 0 200 170" aria-hidden="true">
       <rect x="40" y="6" width="120" height="66" rx="8" fill="#10263a" stroke="rgba(246,243,234,0.55)" stroke-width="3" />
@@ -168,9 +205,25 @@
     <button id="centerBtn">Center</button>
   </section>
 
-  <!-- 3: sweep -->
+  <!-- 3: reach: how far your hand goes in and out, so the paddle comes in when you pull the phone in -->
+  <section class="step" id="s-reach">
+    <div class="prog" role="img" aria-label="Step 3 of 4"><i class="on"></i><i class="on"></i><i class="on"></i><i></i></div>
+    <h1>Pull in, push out</h1>
+    <p>Arm straight. Pull the phone in to your chest, then push it back out. 3 times.</p>
+    <div class="ring">
+      <svg width="170" height="170" viewBox="0 0 170 170">
+        <circle cx="85" cy="85" r="74" stroke="rgba(255,255,255,0.12)" stroke-width="14" fill="none" />
+        <circle id="reachArc" cx="85" cy="85" r="74" stroke="#ff7a1a" stroke-width="14" fill="none" stroke-linecap="round" stroke-dasharray="465" stroke-dashoffset="465" />
+      </svg>
+      <div class="pct" id="reachPct">0%</div>
+    </div>
+    <p id="reachMeasure" style="text-align:center;font-size:14px">Reach: waiting for movement…</p>
+    <button class="ghost" id="reachSkip">Skip</button>
+  </section>
+
+  <!-- 4: sweep -->
   <section class="step" id="s-sweep">
-    <div class="prog" role="img" aria-label="Step 3 of 3"><i class="on"></i><i class="on"></i><i class="on"></i></div>
+    <div class="prog" role="img" aria-label="Step 4 of 4"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div>
     <h1>Swing big circles</h1>
     <p>Arm straight: high, low, side to side. Grip tight!</p>
     <div class="ring">
@@ -250,7 +303,7 @@
       </div>
       <div id="msg"></div>
     </div>
-    <button id="recenter">Recenter<small>point at the screen, then tap</small></button>
+    <button id="recenter">Recenter<small>arm straight, point at the screen, then tap</small></button>
     <div>
       <p style="font-size:13px;margin-bottom:6px">View: wider shows more above you (high balls)</p>
       <div class="seg" id="viewSeg">
@@ -288,12 +341,23 @@
       </div>
     </div>
     <div>
+      <button class="ghost" id="venueBtn">Venue: Outdoor</button>
+      <p style="font-size:12px;margin-top:6px">Where you play: the park court, or an indoor arena with a crowd and lights.</p>
+    </div>
+    <div>
       <button class="ghost" id="trainBtn">Training: Off</button>
       <p style="font-size:12px;margin-top:6px">A warm-up with the ball machine: drills, no opponent.</p>
     </div>
     <div class="row">
       <button class="ghost" id="restartBtn">New match</button>
       <button class="ghost" id="recalBtn">Recalibrate</button>
+    </div>
+    <div>
+      <button class="ghost scanBtn" id="joinBtn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></g><g fill="currentColor"><rect x="14" y="14" width="3" height="3" /><rect x="18" y="18" width="3" height="3" /></g></svg>
+        Join another screen
+      </button>
+      <p style="font-size:12px;margin-top:6px">Started over or picked another game on the big screen? Scan its new code here. Your setup carries over.</p>
     </div>
     <div>
       <p class="num" style="margin-bottom:6px">How to play</p>
@@ -303,6 +367,38 @@
     </div>
     <p style="font-size:12px;text-align:center">Game <b id="sheetCode">----</b> · <span id="lat">measuring latency…</span></p>
     <button id="sheetDone">Done</button>
+  </section>
+
+  <!-- the big screen's game closed: a new game there has a new code -->
+  <div id="gone" role="status">
+    <p><b>The big screen's game closed.</b> Scan its new code to carry on. Your setup stays.</p>
+    <button class="scanBtn" id="goneScan">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></g><g fill="currentColor"><rect x="14" y="14" width="3" height="3" /><rect x="18" y="18" width="3" height="3" /></g></svg>
+      Scan the code
+    </button>
+  </div>
+
+  <!-- the scanner: another screen's game, joined from this page, so the setup carries over -->
+  <section id="scanner" aria-label="Scan the code">
+    <video id="scanVideo" playsinline muted autoplay></video>
+    <div id="scanFrame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="scanTop">
+      <h1>Scan the <span>code</span></h1>
+      <p>Point at the QR code on the big screen</p>
+    </div>
+    <div class="scanBottom">
+      <p id="scanStatus">Starting the camera…</p>
+      <div class="card" id="scanOther">
+        <p id="scanOtherText"></p>
+        <button id="scanOpen">Open it</button>
+        <button class="ghost" id="scanMore">Keep scanning</button>
+      </div>
+      <div id="scanType">
+        <input id="scanCode" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="or type the code" aria-label="Game code" />
+        <button id="scanJoin">Join</button>
+      </div>
+      <button class="ghost" id="scanCancel">Cancel</button>
+    </div>
   </section>
 
   <div id="flash"></div>
