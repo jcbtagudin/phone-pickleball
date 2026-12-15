@@ -15,6 +15,13 @@
   let armAcc = null; // arm-length measurement during the sweep: least squares of accel.y vs spin^2
   let pingId = 0;
   const pings = new Map();
+  let oneWay = null; // ms to the monitor: half the last round trip (it carries the paddle ahead by that much)
+  let curQ = null; // [x, y, z, w]: which way the phone is turned (phone -> room, z up), as last sent
+  let sensorLive = false; // the orientation sensor is giving readings (else deviceorientation's angles)
+  let motionT = 0;
+  let reachInfo = ''; // what the reach step measured, for the summary
+  let started = false; // the motion sensors are on (Connect paddle was tapped, and allowed)
+  let setupDone = false; // set up on a screen once: another screen's game then needs only Center (see joinRoom)
 
   // ---------- UI helpers
   function go(step) {
@@ -101,19 +108,27 @@
     }
     if (ws && ws.readyState === 1 && joined) ws.send(JSON.stringify(msg));
   }
+  // The connection to the game with this code. Only the newest one counts: another game's code (scanned,
+  // see joinRoom) drops the last connection, and its reconnecting, for good.
+  let retry = 0;
   function connect() {
+    leaveGame();
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}/ws?room=${encodeURIComponent(code)}`);
-    ws.onopen = () => {
+    const sock = new WebSocket(`${proto}://${location.host}/ws?room=${encodeURIComponent(code)}`);
+    ws = sock;
+    sock.onopen = () => {
+      if (ws !== sock) return;
       setNet(false, 'Joining…');
-      ws.send(JSON.stringify({ t: 'join', code }));
+      sock.send(JSON.stringify({ t: 'join', code }));
     };
-    ws.onclose = () => {
+    sock.onclose = () => {
+      if (ws !== sock) return;
       joined = false;
       setNet(false, 'Reconnecting…');
-      setTimeout(connect, 1200);
+      retry = setTimeout(connect, 1200);
     };
-    ws.onmessage = (e) => {
+    sock.onmessage = (e) => {
+      if (ws !== sock) return;
       let m;
       try {
         m = JSON.parse(e.data);
@@ -122,6 +137,18 @@
       }
       onMessage(m);
     };
+  }
+  function leaveGame() {
+    clearTimeout(retry);
+    const old = ws;
+    ws = null;
+    joined = false;
+    if (old) {
+      old.onclose = null;
+      try {
+        old.close(1000, 'Left');
+      } catch {}
+    }
   }
   // a keepalive, so the connection isn't dropped while the paddle talks over the direct link
   setInterval(() => {
@@ -188,7 +215,9 @@
       case 'joined':
         joined = true;
         setNet(true, 'Connected');
-        if ($('s-start').classList.contains('on')) go('body');
+        $('gone').classList.remove('on');
+        if (newScreen) newScreenSetup(); // another screen's game, scanned: its setup, short
+        else if ($('s-start').classList.contains('on')) go('body');
         // reconnect: the body setup again, and whether this is the play screen (a paused match goes on)
         else send({ t: 'setup', heightCm, hand, playing: $('s-play').classList.contains('on') });
         break;
@@ -203,6 +232,7 @@
       case 'display-gone':
         rtcStop();
         setNet(false, 'Monitor closed');
+        $('gone').classList.add('on'); // its new game has a new code: scan it
         break;
       case 'rtc':
         onRtc(m);
@@ -213,6 +243,7 @@
         setNet(false, 'Disconnected');
         go('start');
         err(m.message);
+        $('codeCard').style.display = 'block'; // (to scan or type another code)
         break;
       case 'sweep-progress': {
         const pct = Math.round(m.pct * 100);
@@ -220,9 +251,28 @@
         $('ringArc').style.strokeDashoffset = 465 * (1 - m.pct);
         break;
       }
+      case 'reach-progress':
+        if ($('s-reach').classList.contains('on')) {
+          showReachRing(m.pct || 0);
+          $('reachMeasure').textContent = 'Keep going: in to your chest, out straight';
+        }
+        break;
+      case 'reach-done':
+        if (!$('s-reach').classList.contains('on')) break;
+        reachInfo = m.ok ? ` · reach ${m.cm} cm` : '';
+        showReachRing(1);
+        if (navigator.vibrate) navigator.vibrate(30);
+        go('sweep');
+        break;
       case 'calib-done': {
         armAcc = null;
-        $('calibSummary').textContent = `Arm ${Math.round(m.armLen * 100)} cm · ${m.measured ? 'measured' : 'from your height'}`;
+        setupDone = true;
+        // the arm as the sweep measured it, for another screen (see quickSetup): the monitor blends it
+        // with your height, so it gets the measurement, not the result
+        if (Number.isFinite(m.measured)) localStorage.setItem('pb-arm-r', String(m.measured));
+        else localStorage.removeItem('pb-arm-r');
+        $('calibSummary').textContent = `Arm ${Math.round(m.armLen * 100)} cm · ${m.measured ? 'measured' : 'from your height'}${carried ? ' · setup carried over' : reachInfo}`;
+        carried = false;
         go('ready');
         break;
       }
@@ -245,6 +295,9 @@
       case 'gfx-state':
         showGfx(m.gfx);
         break;
+      case 'venue-state': // outdoor or the indoor arena, from the monitor (also when it's changed there)
+        showVenue(m.venue);
+        break;
       case 'mode-state': // training (the ball machine) or a match, from the monitor
         showMode(!!m.train);
         break;
@@ -259,6 +312,7 @@
         const t0 = pings.get(m.id);
         if (t0) {
           pings.delete(m.id);
+          oneWay = Math.round((performance.now() - t0) / 2);
           $('lat').textContent = `Latency ${Math.round(performance.now() - t0)} ms round trip${rtcOpen() ? ', direct' : ''}`;
         }
         break;
@@ -270,18 +324,74 @@
     if (!joined) return;
     pingId++;
     pings.set(pingId, performance.now());
-    send({ t: 'ping', id: pingId });
+    send(oneWay == null ? { t: 'ping', id: pingId } : { t: 'ping', id: pingId, l: oneWay });
   }, 2000);
 
   // ---------- sensors
+  // Each reading the monitor gets: which way the phone is turned, as a quaternion (phone -> room, z up),
+  // when (this page's clock, ms), how fast it turns (deg/s), and how far it has travelled (mm, see
+  // trackReach). Android's orientation sensor gives the quaternion itself; otherwise it is made from
+  // deviceorientation's three angles, which wobble near upright on their own but not put together.
+  function pushPose(q, now) {
+    curQ = q;
+    gotOrientation = true;
+    if (now - lastSend < 12) return; // ~80 Hz cap
+    lastSend = now;
+    const msg = { t: 'o', q: q.map((v) => +v.toFixed(5)), w: Math.round(rotSpeed), ts: Math.round(now * 10) / 10 };
+    if (reach.on) {
+      msg.p = reach.p.map((v) => Math.round(v * 1000));
+      msg.sg = reach.seg;
+      if (reach.stepSeg === reach.seg) msg.sx = reach.seg; // that movement was a step (see detectStep)
+    }
+    send(msg);
+  }
+  function qmul(a, b) {
+    return [
+      a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+      a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+      a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+      a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ];
+  }
+  // alpha, beta, gamma (the W3C order: Z, then X', then Y'') -> quaternion
+  function eulerQuat(o) {
+    const h = Math.PI / 360; // degrees -> half the angle, in radians
+    const z = [0, 0, Math.sin(o.a * h), Math.cos(o.a * h)];
+    const x = [Math.sin(o.b * h), 0, 0, Math.cos(o.b * h)];
+    const y = [0, Math.sin(o.g * h), 0, Math.cos(o.g * h)];
+    return qmul(qmul(z, x), y);
+  }
+  // a vector in the phone's own axes -> the room's
+  function rotateVec(q, x, y, z) {
+    const tx = 2 * (q[1] * z - q[2] * y);
+    const ty = 2 * (q[2] * x - q[0] * z);
+    const tz = 2 * (q[0] * y - q[1] * x);
+    return [x + q[3] * tx + (q[1] * tz - q[2] * ty), y + q[3] * ty + (q[2] * tx - q[0] * tz), z + q[3] * tz + (q[0] * ty - q[1] * tx)];
+  }
+  function startOrientationSensor() {
+    if (typeof RelativeOrientationSensor !== 'function') return;
+    try {
+      const s = new RelativeOrientationSensor({ frequency: 60, referenceFrame: 'device' });
+      s.addEventListener('reading', () => {
+        const q = s.quaternion;
+        if (!q || q.length !== 4 || !(Math.abs(q[3]) <= 1)) return;
+        sensorLive = true;
+        pushPose([q[0], q[1], q[2], q[3]], performance.now());
+      });
+      s.addEventListener('error', () => {
+        sensorLive = false; // deviceorientation carries on alone
+      });
+      s.start();
+    } catch {
+      sensorLive = false;
+    }
+  }
+
   function onOrientation(e) {
     if (e.alpha == null && e.beta == null) return;
     gotOrientation = true;
     steps.ori = { a: e.alpha || 0, b: e.beta || 0, g: e.gamma || 0 };
-    const now = performance.now();
-    if (now - lastSend < 12) return; // ~80 Hz cap
-    lastSend = now;
-    send({ t: 'o', a: +(e.alpha || 0).toFixed(2), b: +(e.beta || 0).toFixed(2), g: +(e.gamma || 0).toFixed(2), w: Math.round(rotSpeed) });
+    if (!sensorLive) pushPose(eulerQuat(steps.ori), performance.now());
   }
   function onMotion(e) {
     const r = e.rotationRate;
@@ -303,7 +413,99 @@
         armAcc.n++;
       }
     }
-    stepMotion(e);
+    const now = e.timeStamp || performance.now();
+    const dt = motionT ? Math.min(0.05, Math.max(0.004, (now - motionT) / 1000)) : 0.016;
+    motionT = now;
+    const l = linearAccel(e, dt);
+    if (!l) return;
+    trackReach(l, dt);
+    stepMotion(l, dt, now);
+  }
+
+  // The phone's own acceleration, gravity taken out, in its own axes. Some browsers report it the other
+  // way round. Gravity tells us: along "up" it should read +9.8. And acceleration should move with
+  // accelerationIncludingGravity.
+  function linearAccel(e, dt) {
+    const g = e.accelerationIncludingGravity;
+    const a = e.acceleration;
+    const hasG = g && typeof g.x === 'number';
+    const hasA = a && typeof a.x === 'number';
+    const R = steps.ori ? oriMatrix(steps.ori) : null;
+    let gs = 1;
+    if (hasG && R) {
+      steps.gUp += (g.x * R[6] + g.y * R[7] + g.z * R[8] - steps.gUp) * 0.05;
+      gs = steps.gUp < 0 ? -1 : 1;
+    }
+    if (hasG && hasA) {
+      const hx = g.x - steps.lp[0], hy = g.y - steps.lp[1], hz = g.z - steps.lp[2];
+      steps.lp[0] += hx * 0.1;
+      steps.lp[1] += hy * 0.1;
+      steps.lp[2] += hz * 0.1;
+      steps.corr = steps.corr * 0.998 + (hx * a.x + hy * a.y + hz * (a.z || 0)) * dt;
+    }
+    if (hasA) {
+      const s = Math.abs(steps.corr) > 2 ? gs * Math.sign(steps.corr) : gs;
+      return [a.x * s, a.y * s, (a.z || 0) * s];
+    }
+    if (hasG && R) return [g.x * gs - 9.81 * R[6], g.y * gs - 9.81 * R[7], g.z * gs - 9.81 * R[8]];
+    return null;
+  }
+
+  // ---------- reach: how far the phone travels, so the paddle comes in when you pull it in to your body
+  // The phone can't see where it is, but it feels every move: its acceleration, turned into the room
+  // and added up twice, is how far it went. Added up for long that drifts, so the speed goes back to
+  // zero whenever the phone is still (it can't be moving then), and in between it slowly fades. A swing
+  // is left to the monitor (it straightens the arm): mid-swing the readings are too big to add up well,
+  // and after one, until the phone next comes to rest, its speed isn't known (it was moving fast when
+  // the adding up stopped), so nothing is added up then either. The monitor turns the distance into
+  // where your hand is: how far out your arm is, from what it measured while you pulled in and pushed
+  // out, and the rest of the move (sideways, up, down) as it is. Each movement (rest to rest) has a
+  // number, so a step can take its back.
+  const REACH = {
+    swing: 160, // deg/s: turning faster than this is a swing
+    still: 0.45, // m/s^2: the phone is still below this...
+    stillRot: 35, // ...turning slower than this (deg/s)...
+    stillTime: 0.08, // ...for this long (s)...
+    stillPerSpeed: 0.5, // ...and this much longer (s) per m/s it was going: mid-way through a smooth move
+    // the acceleration is near zero too, for longer the slower the move
+    fade: 1.2, // s: the speed fades with this time constant (drift can't build up)
+    maxSpeed: 4, // m/s
+  };
+  const reach = { on: false, v: [0, 0, 0], p: [0, 0, 0], bias: [0, 0, 0], still: 0, seg: 0, moving: false, stepSeg: -1, swung: false };
+  function trackReach(l, dt) {
+    if (!curQ) return;
+    reach.on = true;
+    const v = reach.v;
+    const b = reach.bias;
+    if (rotSpeed > REACH.swing) {
+      v[0] = v[1] = v[2] = 0;
+      reach.still = 0;
+      reach.swung = true;
+      return;
+    }
+    const ax = l[0] - b[0], ay = l[1] - b[1], az = l[2] - b[2];
+    const quiet = Math.hypot(ax, ay, az) < REACH.still && rotSpeed < REACH.stillRot;
+    reach.still = quiet ? reach.still + dt : 0;
+    // at rest it reads what "no acceleration" is on this phone: take that off from now on
+    if (quiet) for (let i = 0; i < 3; i++) b[i] = Math.max(-0.4, Math.min(0.4, b[i] + (l[i] - b[i]) * 0.02));
+    if (reach.still >= REACH.stillTime + REACH.stillPerSpeed * Math.hypot(v[0], v[1], v[2])) {
+      v[0] = v[1] = v[2] = 0;
+      reach.moving = false;
+      reach.swung = false;
+      return;
+    }
+    if (reach.swung) return; // a swing ended and the phone hasn't stopped since: its speed isn't known
+    if (!reach.moving) {
+      reach.moving = true;
+      reach.seg++;
+    }
+    if (reach.stepSeg === reach.seg) return; // this movement was a step: your feet, not your arm
+    const w = rotateVec(curQ, ax, ay, az);
+    const fade = Math.exp(-dt / REACH.fade);
+    for (let i = 0; i < 3; i++) {
+      v[i] = Math.max(-REACH.maxSpeed, Math.min(REACH.maxSpeed, (v[i] + w[i] * dt) * fade));
+      reach.p[i] += v[i] * dt;
+    }
   }
 
   // ---------- steps: walk toward the screen to move up the court
@@ -339,7 +541,6 @@
     hist: [], // the last few samples [aF, aR, aU, dt, rot], since the last swing
     quiet: 0,
     blockUntil: 0,
-    lastT: 0,
   };
 
   // device -> world rotation from alpha, beta, gamma (the W3C order Z-X'-Y''), row by row.
@@ -365,45 +566,14 @@
     showStepInfo();
   }
 
-  function stepMotion(e) {
+  // l: the phone's acceleration without gravity, in its own axes (see linearAccel)
+  function stepMotion(l, dt, now) {
     if (!steps.on || !steps.fwd || !steps.ori || !$('s-play').classList.contains('on')) {
       steps.seg = null;
-      steps.lastT = 0;
       return;
     }
-    const now = e.timeStamp || performance.now();
-    const dt = steps.lastT ? Math.min(0.05, Math.max(0.004, (now - steps.lastT) / 1000)) : 0.016;
-    steps.lastT = now;
     const R = oriMatrix(steps.ori);
-    const g = e.accelerationIncludingGravity;
-    const a = e.acceleration;
-    const hasG = g && typeof g.x === 'number';
-    const hasA = a && typeof a.x === 'number';
-    // Some browsers report the acceleration the other way round. Gravity tells us: along "up" it
-    // should read +9.8. And acceleration should move with accelerationIncludingGravity.
-    let gs = 1;
-    if (hasG) {
-      steps.gUp += (g.x * R[6] + g.y * R[7] + g.z * R[8] - steps.gUp) * 0.05;
-      gs = steps.gUp < 0 ? -1 : 1;
-      if (hasA) {
-        const hx = g.x - steps.lp[0], hy = g.y - steps.lp[1], hz = g.z - steps.lp[2];
-        steps.lp[0] += hx * 0.1;
-        steps.lp[1] += hy * 0.1;
-        steps.lp[2] += hz * 0.1;
-        steps.corr = steps.corr * 0.998 + (hx * a.x + hy * a.y + hz * (a.z || 0)) * dt;
-      }
-    }
-    let lx, ly, lz;
-    if (hasA) {
-      const s = Math.abs(steps.corr) > 2 ? gs * Math.sign(steps.corr) : gs;
-      lx = a.x * s;
-      ly = a.y * s;
-      lz = (a.z || 0) * s;
-    } else if (hasG) {
-      lx = g.x * gs - 9.81 * R[6];
-      ly = g.y * gs - 9.81 * R[7];
-      lz = g.z * gs - 9.81 * R[8];
-    } else return;
+    const [lx, ly, lz] = l;
     // into the room: forward (toward the screen), right, up
     const ex = R[0] * lx + R[1] * ly + R[2] * lz;
     const ey = R[3] * lx + R[4] * ly + R[5] * lz;
@@ -460,6 +630,7 @@
       // a step once counted stays counted
       while (Math.abs(s.sent) < n && (s.sent === 0 || Math.sign(s.sent) === d)) {
         s.sent += d;
+        reach.stepSeg = reach.seg; // it was your feet that moved the phone, not your arm
         stepBy(d);
         if (navigator.vibrate) navigator.vibrate(20);
         $('stepInfo').textContent = `Last step: ${d > 0 ? 'in ▲' : 'back ▼'} · moved ${Math.round(dist * 100)} cm`;
@@ -505,6 +676,7 @@
     }
     window.addEventListener('deviceorientation', onOrientation);
     window.addEventListener('devicemotion', onMotion);
+    startOrientationSensor();
     return true;
   }
 
@@ -521,14 +693,20 @@
 
   // ---------- step 0: start
   $('startBtn').onclick = async () => {
-    if (!code) {
-      code = $('codeInput').value.trim().toUpperCase();
-      if (code.length !== 4) return err('Enter the 4-letter code from the monitor.');
+    // a code typed in (or scanned) goes; with none, the one this page has (after an error: the same again)
+    const typed = $('codeInput').value.trim().toUpperCase();
+    if (typed && $('codeCard').style.display !== 'none') {
+      if (typed.length !== 4) return err('Enter the 4-letter code from the monitor.');
+      code = typed;
       showCode();
-    }
+      try {
+        history.replaceState(null, '', `${location.pathname}?room=${code}`); // (a reload comes back to this game)
+      } catch {}
+    } else if (!code) return err('Enter the 4-letter code from the monitor.');
     $('startErr').classList.remove('on');
     const ok = await requestSensors();
     if (!ok) return;
+    started = true;
     keepAwake();
     connect();
     setTimeout(() => {
@@ -565,10 +743,28 @@
     send({ t: 'center' });
     setForward();
     if (navigator.vibrate) navigator.vibrate(30);
+    if (quick) return quickSetup(); // another screen's game: the rest carries over
+    // next, how far your hand goes in and out (a phone that can't feel its own movement skips it)
+    if (reach.on) {
+      showReachRing(0);
+      $('reachMeasure').textContent = 'Reach: waiting for movement…';
+      send({ t: 'reach', on: true });
+      go('reach');
+    } else go('sweep');
+  };
+
+  // ---------- step 3: reach (the monitor counts the movements and says when it's done)
+  function showReachRing(pct) {
+    $('reachPct').textContent = `${Math.round(pct * 100)}%`;
+    $('reachArc').style.strokeDashoffset = 465 * (1 - pct);
+  }
+  $('reachSkip').onclick = () => {
+    send({ t: 'reach', on: false });
+    reachInfo = '';
     go('sweep');
   };
 
-  // ---------- step 3: sweep
+  // ---------- step 4: sweep
   $('sweepBtn').onclick = () => {
     armAcc = { num: 0, den: 0, n: 0 };
     $('armMeasure').textContent = 'Arm: waiting for motion…';
@@ -587,15 +783,21 @@
     send({ t: 'ready' });
     go('play');
   };
-  $('redoBtn').onclick = $('recalBtn').onclick = () => {
+  // the setup from the top: Redo setup, Recalibrate, and another screen's game joined mid-setup
+  function resetSetup() {
     armAcc = null;
     $('armMeasure').textContent = 'Arm: waiting for motion…';
     $('sweepBtn').style.display = 'block';
     $('sweepDone').style.display = 'none';
     $('ringPct').textContent = '0%';
     $('ringArc').style.strokeDashoffset = 465;
+    showReachRing(0);
+    reachInfo = '';
+    quick = false;
+    $('centerNote').style.display = 'none';
     go('body');
-  };
+  }
+  $('redoBtn').onclick = $('recalBtn').onclick = () => resetSetup();
   // in Settings: point the phone at the screen, tap, and you're back on the court
   $('recenter').onclick = () => {
     send({ t: 'center' });
@@ -748,4 +950,239 @@
       send({ t: 'gfx', gfx: b.dataset.gfx });
     })
   );
+
+  // venue: the park court or an indoor arena (a crowd, lights). A tap switches to the other; the monitor
+  // keeps it and replies with venue-state, as it does when it's changed there (its L key, its start screen).
+  const VENUE_NAMES = { outdoor: 'Outdoor', indoor: 'Indoor arena' };
+  let venueId = 'outdoor';
+  function showVenue(id) {
+    if (!VENUE_NAMES[id]) return;
+    venueId = id;
+    $('venueBtn').textContent = `Venue: ${VENUE_NAMES[id]}`;
+  }
+  $('venueBtn').onclick = () => {
+    const next = venueId === 'indoor' ? 'outdoor' : 'indoor';
+    showVenue(next);
+    send({ t: 'venue', venue: next });
+  };
+
+  // ---------- another screen's game: its code scanned (or typed) here, so the setup carries over
+  const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // the game codes' letters, as in worker/protocol.js
+  const isCode = (s) => s.length === 4 && [...s].every((c) => CODE_CHARS.includes(c));
+  let newScreen = false; // joining a scanned game: on 'joined', its setup (short: see newScreenSetup)
+  let quick = false; // Center is all the setup this screen needs
+  let carried = false; // the last setup was carried over (for the summary)
+  const scan = { on: false, stream: null, timer: 0, reader: null, noNative: false, other: null, say: 0, passed: null };
+  const SCAN_HINT = 'Hold it inside the square. Closer if it won’t read.';
+
+  // what a scan says: a bare code, or a phone page's address with one -> { code, origin }, or null
+  function parseScan(text) {
+    const t = String(text || '').trim();
+    if (isCode(t.toUpperCase())) return { code: t.toUpperCase(), origin: location.origin };
+    let u;
+    try {
+      u = new URL(t);
+    } catch {
+      return null;
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !/^\/phone(\.html)?\/?$/.test(u.pathname)) return null;
+    const c = (u.searchParams.get('room') || '').toUpperCase();
+    return isCode(c) ? { code: c, origin: u.origin } : null;
+  }
+  function scanSay(text, ms) {
+    $('scanStatus').textContent = text;
+    clearTimeout(scan.say);
+    if (ms) scan.say = setTimeout(() => scan.on && ($('scanStatus').textContent = SCAN_HINT), ms);
+  }
+  function stopTracks(stream) {
+    if (stream) for (const t of stream.getTracks()) t.stop();
+  }
+  async function openScanner() {
+    if (scan.on) return;
+    Object.assign(scan, { on: true, other: null });
+    closeSheet();
+    $('scanner').classList.add('on');
+    $('scanOther').classList.remove('on');
+    $('scanStatus').classList.remove('off');
+    $('scanFrame').classList.remove('got');
+    $('scanCode').value = '';
+    scanSay('Starting the camera…');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return scanSay('No camera here. Type the code from the big screen instead.');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+      if (!scan.on) return stopTracks(stream);
+      scan.stream = stream;
+      const v = $('scanVideo');
+      v.srcObject = stream;
+      await v.play().catch(() => {});
+      scanSay(SCAN_HINT);
+      nextScan();
+    } catch (e) {
+      if (scan.on) scanSay(e && e.name === 'NotAllowedError' ? 'The camera is blocked for this page. Allow it, or type the code below.' : 'No camera. Type the code from the big screen below.');
+    }
+  }
+  function closeScanner() {
+    if (!scan.on) return;
+    scan.on = false;
+    clearTimeout(scan.timer);
+    clearTimeout(scan.say);
+    stopTracks(scan.stream);
+    scan.stream = null;
+    $('scanVideo').srcObject = null;
+    $('scanner').classList.remove('on');
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') closeScanner(); // (the camera off whenever the page is away)
+  });
+
+  // reads QR codes: the browser's own reader where it has one (Android), else qr-scan.js, loaded now
+  async function qrReader() {
+    if (scan.reader) return scan.reader;
+    if (!scan.noNative && typeof BarcodeDetector === 'function') {
+      try {
+        const formats = BarcodeDetector.getSupportedFormats ? await BarcodeDetector.getSupportedFormats() : ['qr_code'];
+        if (formats.includes('qr_code')) return (scan.reader = { det: new BarcodeDetector({ formats: ['qr_code'] }) });
+      } catch {}
+    }
+    const mod = await import('/qr-scan.js');
+    return (scan.reader = { decode: mod.decodeQR });
+  }
+  // the picture inside the square on screen (and a little round it), at most 640 pixels across
+  const scanCanvas = document.createElement('canvas');
+  let scanCtx = null;
+  function scanCrop(v) {
+    const vw = v.videoWidth;
+    const vh = v.videoHeight;
+    const view = v.getBoundingClientRect();
+    const box = $('scanFrame').getBoundingClientRect();
+    const k = Math.max(view.width / vw, view.height / vh); // screen px a video px (the video covers the screen)
+    const ox = view.left + (view.width - vw * k) / 2;
+    const oy = view.top + (view.height - vh * k) / 2;
+    const side = Math.min((box.width / k) * 1.25, vw, vh);
+    const sx = Math.max(0, Math.min(vw - side, (box.left + box.width / 2 - ox) / k - side / 2));
+    const sy = Math.max(0, Math.min(vh - side, (box.top + box.height / 2 - oy) / k - side / 2));
+    const n = Math.max(40, Math.min(640, Math.round(side)));
+    if (scanCanvas.width !== n) scanCanvas.width = scanCanvas.height = n;
+    scanCtx = scanCtx || scanCanvas.getContext('2d', { willReadFrequently: true });
+    scanCtx.drawImage(v, sx, sy, side, side, 0, 0, n, n);
+    return scanCtx.getImageData(0, 0, n, n);
+  }
+  function nextScan() {
+    clearTimeout(scan.timer);
+    if (scan.on && !scan.other) scan.timer = setTimeout(scanFrame, 110); // about 9 a second
+  }
+  async function scanFrame() {
+    const v = $('scanVideo');
+    if (!scan.on || scan.other) return;
+    if (v.readyState < 2 || !v.videoWidth) return nextScan();
+    let texts = [];
+    try {
+      const reader = await qrReader();
+      if (reader.det) {
+        try {
+          texts = (await reader.det.detect(v)).map((c) => c.rawValue);
+        } catch {
+          Object.assign(scan, { noNative: true, reader: null }); // it can't here: qr-scan.js from now on
+        }
+      } else {
+        const img = scanCrop(v);
+        const t = reader.decode(img.data, img.width, img.height);
+        if (t != null) texts = [t];
+      }
+    } catch {}
+    if (!scan.on) return;
+    if (texts.length) {
+      const hit = texts.map(parseScan).find(Boolean);
+      const p = scan.passed; // (another server's code you said no to, still in view: not asked again for a bit)
+      if (hit && !(p && p.key === hit.origin + hit.code && performance.now() < p.until)) return scanned(hit);
+      if (!hit) scanSay('Not a Phone Pickleball code', 1500);
+    }
+    nextScan();
+  }
+  // A game's code, read. This page's server: joined here. Another one (the website, or the computer's
+  // own server): asked first, as it's another page and the setup starts again there.
+  function scanned(hit) {
+    if (hit.origin !== location.origin) {
+      scan.other = hit;
+      $('scanOtherText').textContent = `That code is for ${new URL(hit.origin).host}. Open it? The setup starts again there.`;
+      $('scanOther').classList.add('on');
+      $('scanStatus').classList.add('off'); // (the card says it)
+      return;
+    }
+    $('scanFrame').classList.add('got');
+    if (navigator.vibrate) navigator.vibrate(30);
+    scan.other = hit; // (no more frames)
+    setTimeout(() => {
+      closeScanner();
+      joinRoom(hit.code);
+    }, 250);
+  }
+  $('scanOpen').onclick = () => {
+    const hit = scan.other;
+    if (!hit) return;
+    closeScanner();
+    location.href = `${hit.origin}/phone?room=${hit.code}`; // (both checked in parseScan)
+  };
+  $('scanMore').onclick = () => {
+    const hit = scan.other;
+    if (hit) scan.passed = { key: hit.origin + hit.code, until: performance.now() + 3000 };
+    scan.other = null;
+    $('scanOther').classList.remove('on');
+    $('scanStatus').classList.remove('off');
+    scanSay(SCAN_HINT);
+    nextScan();
+  };
+  $('scanJoin').onclick = () => {
+    const c = $('scanCode').value.trim().toUpperCase();
+    if (!isCode(c)) return scanSay('A code is 4 letters and numbers, as on the big screen.', 2500);
+    closeScanner();
+    joinRoom(c);
+  };
+  $('scanCancel').onclick = closeScanner;
+  $('scanBtn').onclick = $('joinBtn').onclick = $('goneScan').onclick = () => openScanner();
+
+  // Another game, joined in place: the motion sensors, height, hand and arm carry over.
+  function joinRoom(next) {
+    $('gone').classList.remove('on');
+    if (next === code && joined) return setNet(true, 'Connected'); // (this one)
+    leaveGame();
+    rtcStop();
+    code = next;
+    showCode();
+    $('codeInput').value = next;
+    try {
+      history.replaceState(null, '', `${location.pathname}?room=${next}`);
+    } catch {}
+    if (!started) {
+      // the motion sensors start from a tap (an iPhone asks first): Connect paddle
+      go('start');
+      $('startErr').classList.remove('on');
+      setNet(false, `Game ${next}: tap Connect paddle`);
+      return;
+    }
+    newScreen = true;
+    setNet(false, 'Joining…');
+    connect();
+  }
+  // joined: that screen needs its own Center (which way it is from you); the rest it gets from here
+  function newScreenSetup() {
+    newScreen = false;
+    send({ t: 'setup', heightCm, hand });
+    if (!setupDone) return resetSetup();
+    quick = true;
+    $('centerNote').textContent = 'New screen. Point at it and tap Center: the rest of your setup carries over.';
+    $('centerNote').style.display = 'block';
+    go('center');
+  }
+  // after Center: the monitor keeps the reach itself, and the arm this phone measured goes as a sweep
+  // (none measured: the monitor goes by your height). It answers calib-done: the ready screen, then Play.
+  function quickSetup() {
+    quick = false;
+    carried = true;
+    $('centerNote').style.display = 'none';
+    const r = Number(localStorage.getItem('pb-arm-r'));
+    send({ t: 'sweep', on: true });
+    if (r > 0.3 && r < 1.1) send({ t: 'arm', r, n: 99 });
+    send({ t: 'sweep', on: false });
+  }
 })();

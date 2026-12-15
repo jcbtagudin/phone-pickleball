@@ -38,6 +38,8 @@
     #score .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); visibility: hidden; box-shadow: 0 0 10px var(--warn); }
     #score .dot.on { visibility: visible; }
     #score .to { font-size: 12px; opacity: 0.6; font-weight: 600; }
+    #score { transition: opacity 0.3s; }
+    #score.byBoard { opacity: 0; } /* the board in the scene shows the score (see watchBoard) */
 
     #banner {
       position: fixed; top: 34%; left: 50%; transform: translate(-50%, -50%);
@@ -150,6 +152,9 @@
     .choice .txt { display: flex; flex-direction: column; align-items: center; gap: 4px; }
     .choice b { font-size: 28px; }
     .choice small { font-size: 16px; opacity: 0.65; }
+    .venuePick { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 26px; font-size: 18px; font-weight: 700; }
+    .venuePick .seg { padding: 4px; border-radius: 12px; }
+    .venuePick .seg button { font-size: 18px; padding: 10px 22px; border-radius: 9px; }
 
     /* 2: the code to scan */
     #stepScan .scan { display: flex; align-items: center; justify-content: center; gap: 34px; padding: 26px 32px; }
@@ -291,6 +296,8 @@
     <div class="row"><span class="k">View</span><span id="stView">Normal</span></div>
     <div class="row"><span class="k">Hit guide</span><span id="stGuide">On</span></div>
     <div class="row"><span class="k">Graphics</span><span id="stGfx">High</span></div>
+    <div class="row"><span class="k">Venue</span><span id="stVenue">Outdoor</span></div>
+    <div class="row"><span class="k">Sound</span><span id="stSound">Off</span></div>
     <div class="row"><span class="k">Swing</span><span id="stSwing">0 km/h</span></div>
     <div class="row"><span class="k">Court</span><span id="stCourt">Baseline</span></div>
     <div class="row"><span class="k">Online</span><span id="stNet">Off</span></div>
@@ -301,7 +308,7 @@
     <kbd>H</kbd> or <kbd>−</kbd> <kbd>+</kbd> hit zone &nbsp; <kbd>G</kbd> hit guide<br />
     <kbd>W</kbd> <kbd>S</kbd> step in / back (or swipe on the phone)<br />
     <kbd>M</kbd> mouse &nbsp; <kbd>R</kbd> restart &nbsp; <kbd>O</kbd> online &nbsp; <kbd>Q</kbd> graphics<br />
-    <kbd>T</kbd> training &nbsp; <kbd>N</kbd> next drill
+    <kbd>T</kbd> training &nbsp; <kbd>N</kbd> next drill &nbsp; <kbd>L</kbd> outdoor / indoor
   </div>
 
   <!-- the start screen: pick who to play, scan the code with your phone, swing -->
@@ -355,6 +362,9 @@
             </svg>
             <span class="txt"><b>Training</b><small>Warm up, no opponent</small></span>
           </button>
+        </div>
+        <div class="venuePick"><span>Court</span>
+          <span class="seg" id="venueSeg"><button data-venue="outdoor">Outdoor</button><button data-venue="indoor">Indoor arena</button></span>
         </div>
       </section>
 

@@ -3,6 +3,7 @@
 // desktop (online match). The phone only reports which way the paddle points, so an arm model turns
 // that into shoulder -> elbow -> hand -> paddle.
 import * as THREE from 'three';
+import { makeSounds, courtEcho } from './sounds.js';
 
 // ---------------------------------------------------------------- constants
 const D2R = Math.PI / 180;
@@ -197,7 +198,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-{
+const skyTex = (() => {
   const c = document.createElement('canvas');
   c.width = 2;
   c.height = 256;
@@ -210,8 +211,9 @@ const scene = new THREE.Scene();
   g.fillRect(0, 0, 2, 256);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  scene.background = tex;
-}
+  return tex;
+})();
+scene.background = skyTex;
 scene.fog = new THREE.Fog(0xc9e2ec, 28, 95);
 
 const camera = new THREE.PerspectiveCamera(viewWidth.fov, window.innerWidth / window.innerHeight, 0.05, 220);
@@ -224,7 +226,8 @@ window.addEventListener('resize', () => {
   applyGfx(); // sets the size, and with it how many pixels the tier allows
 });
 
-scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x2d4a2a, 1.1));
+const hemi = new THREE.HemisphereLight(0xe8f4ff, 0x2d4a2a, 1.1);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 2.4);
 sun.position.set(6, 16, 7);
 sun.castShadow = gfx.shadow > 0;
@@ -232,18 +235,28 @@ sun.shadow.mapSize.set(gfx.shadow || 512, gfx.shadow || 512);
 Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 50 });
 sun.shadow.bias = -0.0004;
 scene.add(sun);
+// the sky, the haze and the light of the outdoor court (the indoor arena brings its own: see setVenue)
+const OUTDOOR_LOOK = {
+  background: skyTex,
+  fog: { color: 0xc9e2ec, near: 28, far: 95 },
+  hemi: { sky: 0xe8f4ff, ground: 0x2d4a2a, intensity: 1.1 },
+  sun: { color: 0xffffff, intensity: 2.4, position: [6, 16, 7] },
+};
+// what only the outdoor court has: grass, the fence, the trees, the clouds
+const outdoor = new THREE.Group();
+scene.add(outdoor);
 
 // ---------------------------------------------------------------- court
-function flat(w, l, color, y, x = 0, z = 0) {
+function flat(w, l, color, y, x = 0, z = 0, parent = scene) {
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, l), litMat({ color, roughness: 0.9 }));
   m.rotation.x = -Math.PI / 2;
   m.position.set(x, y, z);
   m.receiveShadow = true;
-  scene.add(m);
+  parent.add(m);
   return m;
 }
-flat(200, 200, 0x2f6b4f, 0);
-flat(FENCE_X * 2, FENCE_Z * 2, 0x3c8a66, 0.003);
+flat(200, 200, 0x2f6b4f, 0, 0, 0, outdoor);
+flat(FENCE_X * 2, FENCE_Z * 2, 0x3c8a66, 0.003, 0, 0, outdoor);
 flat(HALF_W * 2, HALF_L * 2, 0x2a5d9c, 0.006);
 flat(HALF_W * 2, KITCHEN, 0x4a86c8, 0.009, 0, KITCHEN / 2);
 flat(HALF_W * 2, KITCHEN, 0x4a86c8, 0.009, 0, -KITCHEN / 2);
@@ -333,7 +346,7 @@ function chainLinkMaterial(len, h) {
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(s.len, FENCE_H), chainLinkMaterial(s.len, FENCE_H));
     mesh.position.set(s.x, FENCE_H / 2, s.z);
     mesh.rotation.y = s.rotY;
-    scene.add(mesh);
+    outdoor.add(mesh);
     rails.push(s);
     const along = new THREE.Vector3(Math.cos(s.rotY), 0, -Math.sin(s.rotY)); // the side's own length, in world axes
     const n = Math.max(1, Math.round(s.len / 3));
@@ -356,7 +369,7 @@ function chainLinkMaterial(len, h) {
     q.setFromAxisAngle(AXIS_Y, s.rotY).multiply(lie);
     railIM.setMatrixAt(i, m.compose(at.set(s.x, FENCE_H, s.z), q, stretch.set(1, s.len, 1)));
   });
-  scene.add(postIM, railIM);
+  outdoor.add(postIM, railIM);
 }
 
 // a ring of trees beyond the fence
@@ -388,7 +401,185 @@ function chainLinkMaterial(len, h) {
     crowns.setMatrixAt(i, m);
     crowns.setColorAt(i, color.setHSL(0.33 + srand(-0.04, 0.03), 0.42, srand(0.18, 0.28)));
   }
-  scene.add(trunks, crowns);
+  outdoor.add(trunks, crowns);
+}
+
+// ---------------------------------------------------------------- venue: outdoors, or an indoor arena
+// Outdoors: the court in a park, with grass, a chain-link fence, trees and a few slow clouds. Indoors:
+// a tournament hall, with stands full of people round the court, a lighting rig and dark walls. Both
+// have a scoreboard of the match in the scene. Picked on the start screen, with L on the monitor, or
+// on the phone, and kept for next time. The scenery is venue.js, loaded alongside the game: until it
+// is (or if it can't be), the court is outdoors, without clouds or a scoreboard.
+const VENUE_KEY = 'pb-venue';
+const VENUE_IDS = ['outdoor', 'indoor'];
+const VENUE_NAMES = { outdoor: 'Outdoor', indoor: 'Indoor arena' };
+const venue = {
+  id: (() => {
+    const asked = (new URLSearchParams(location.search).get('venue') || '').toLowerCase();
+    if (VENUE_IDS.includes(asked)) return asked;
+    const saved = localStorage.getItem(VENUE_KEY);
+    return VENUE_IDS.includes(saved) ? saved : 'outdoor';
+  })(),
+  mod: null, // venue.js, once loaded
+  tier: '', // what its pieces were made for: materials, shadows (they make their own: see applyMaterials)
+  clouds: null,
+  indoor: null, // made the first time it's wanted
+  boards: {}, // a scoreboard for each venue, made with it
+  board: null, // the one showing
+  msg: '', // the scoreboard's line under the score
+  shown: '', // what it shows now (it redraws only when that changes)
+  cheer: 0, // how hard the crowd cheers for the point just won (see awardPoint)
+};
+import('./venue.js').then(
+  (m) => {
+    venue.mod = m;
+    applyVenue();
+  },
+  (e) => console.warn('venue.js', e)
+);
+
+function applyLook(look) {
+  scene.background = look.background;
+  scene.fog.color.set(look.fog.color);
+  scene.fog.near = look.fog.near;
+  scene.fog.far = look.fog.far;
+  hemi.color.set(look.hemi.sky);
+  hemi.groundColor.set(look.hemi.ground);
+  hemi.intensity = look.hemi.intensity;
+  sun.color.set(look.sun.color);
+  sun.intensity = look.sun.intensity;
+  sun.position.fromArray(look.sun.position);
+  if (renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = true;
+}
+
+// pieces of venue.js keep the materials they were made with (applyMaterials passes them by)
+function venuePiece(group) {
+  group.userData.ownMaterials = true;
+  scene.add(group);
+  return group;
+}
+function disposeTree(o) {
+  o.removeFromParent();
+  o.traverse((n) => {
+    n.geometry?.dispose();
+    for (const m of n.material ? [].concat(n.material) : []) {
+      for (const v of Object.values(m)) if (v?.isTexture) v.dispose();
+      m.dispose();
+    }
+  });
+}
+
+function applyVenue() {
+  const m = venue.mod;
+  if (!m) return;
+  const tier = `${gfx.cheap}/${gfx.shadow > 0}`;
+  if (venue.tier !== tier) {
+    // made for another tier: made again for this one
+    for (const piece of [venue.clouds, venue.indoor, ...Object.values(venue.boards)]) if (piece) disposeTree(piece.group);
+    venue.clouds = venue.indoor = null;
+    venue.boards = {};
+    venue.shown = '';
+    venue.tier = tier;
+  }
+  const inside = venue.id === 'indoor';
+  if (!inside && !venue.clouds) {
+    venue.clouds = m.makeClouds({ cheap: gfx.cheap });
+    venuePiece(venue.clouds.group);
+  }
+  if (inside && !venue.indoor) {
+    venue.indoor = m.makeIndoor({ cheap: gfx.cheap, shadows: gfx.shadow > 0 });
+    venuePiece(venue.indoor.group);
+  }
+  outdoor.visible = !inside;
+  if (venue.clouds) venue.clouds.group.visible = !inside;
+  if (venue.indoor) venue.indoor.group.visible = inside;
+  applyLook(inside ? venue.indoor.look : OUTDOOR_LOOK);
+  if (!venue.boards[venue.id]) {
+    // it puts itself where the venue has it: outdoors on posts behind the far fence, its bottom edge
+    // over the opponent's head; indoors hung from the roof over the far end. Either way it faces you.
+    const b = m.makeScoreboard({ cheap: gfx.cheap, venue: venue.id });
+    venue.boards[venue.id] = b;
+    venuePiece(b.group);
+    // the corners of its face, where they are in the court (it doesn't move): see watchBoard
+    const face = b.group.getObjectByName('scoreboard-face');
+    if (face) {
+      b.group.updateMatrixWorld(true);
+      const { width: fw, height: fh } = face.geometry.parameters;
+      b.corners = [-1, 1].flatMap((sx) => [-1, 1].map((sy) => new THREE.Vector3((sx * fw) / 2, (sy * fh) / 2, 0).applyMatrix4(face.matrixWorld)));
+    }
+  }
+  for (const [id, b] of Object.entries(venue.boards)) b.group.visible = id === venue.id;
+  venue.board = venue.boards[venue.id];
+  venue.shown = '';
+  updateBoard();
+}
+
+function setVenue(id, say = true) {
+  if (!VENUE_IDS.includes(id)) return;
+  venue.id = id;
+  localStorage.setItem(VENUE_KEY, id);
+  applyVenue();
+  for (const b of document.querySelectorAll('#venueSeg button')) b.classList.toggle('sel', b.dataset.venue === id);
+  if (say && phase === 'play') banner(VENUE_NAMES[id], id === 'indoor' ? 'A tournament hall' : 'The park court', 1000);
+  send({ t: 'venue-state', venue: id });
+}
+
+// what the scoreboard shows: the match, or in training the balls in, of those fired (as the phone's card)
+function updateBoard() {
+  const b = venue.board;
+  if (!b) return;
+  const s = train.on
+    ? { you: train.inCount, them: train.balls, themName: 'BALLS', server: null, msg: venue.msg }
+    : { you: match.you, them: match.cpu, themName: oppName().toUpperCase(), server: match.over ? null : match.server, msg: venue.msg };
+  const key = JSON.stringify(s);
+  if (key === venue.shown) return;
+  venue.shown = key;
+  b.set(s);
+}
+
+// The score at the top of the screen steps aside while the board in the scene shows it, which it would
+// sit over: the board across the screen, its score in view, big enough to read. Otherwise (the camera
+// turned away, or the board far off and small) the score is back up there.
+const BOARD_READABLE = 0.12; // of the screen's height (from -1 to 1): about 6%, the digits a third of it
+const BOARD_DIGITS_TOP = 0.8; // how far up the board the top of its digits is (the names above may be cut)
+const BOARD_SETTLE = 250; // ms: a change has to last this long (the camera bobs, and the score would blink)
+const _bp = new THREE.Vector3();
+let boardShown = false;
+let boardFlipAt = 0;
+function watchBoard(now) {
+  const b = venue.board;
+  let on = !!(b && b.corners && b.group.visible && phase === 'play' && !train.on);
+  if (on) {
+    let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    for (const c of b.corners) {
+      _bp.copy(c).project(camera);
+      if (_bp.z > 1) on = false; // (behind you)
+      x0 = Math.min(x0, _bp.x);
+      x1 = Math.max(x1, _bp.x);
+      y0 = Math.min(y0, _bp.y);
+      y1 = Math.max(y1, _bp.y);
+    }
+    on = on && x0 > -1 && x1 < 1 && y0 > -1 && y0 + BOARD_DIGITS_TOP * (y1 - y0) < 0.98 && y1 - y0 > BOARD_READABLE;
+  }
+  if (on === boardShown) {
+    boardFlipAt = 0;
+    return;
+  }
+  if (!boardFlipAt) boardFlipAt = now + BOARD_SETTLE;
+  if (now < boardFlipAt) return;
+  boardShown = on;
+  boardFlipAt = 0;
+  $('score').classList.toggle('byBoard', on);
+}
+
+// every frame drawn: the clouds drift, the crowd sways (and cheers a point)
+function tickVenue(dt) {
+  const cheer = venue.cheer;
+  venue.cheer = 0; // (a point won outdoors isn't cheered later, indoors)
+  if (venue.id === 'indoor' && venue.indoor) {
+    if (cheer > 0) venue.indoor.crowd.cheer(cheer);
+    venue.indoor.crowd.update(dt, clock);
+  } else venue.clouds?.update(dt);
 }
 
 // ---------------------------------------------------------------- avatars
@@ -683,11 +874,14 @@ function leanMaterial(m) {
 // stays connected. Multisampling is the one exception: it is fixed when the WebGL context is made, so
 // that part of a change only lands on the next load.
 function applyMaterials() {
-  scene.traverse((o) => {
-    if (!o.material) return;
-    const swap = (m) => (gfx.cheap ? leanMaterial(m) : _rich.get(m) || m);
-    o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
-  });
+  fadeOwnPaddle(false); // (your paddle solid first: its see-through copies are made from what it has)
+  const swap = (m) => (gfx.cheap ? leanMaterial(m) : _rich.get(m) || m);
+  (function walk(o) {
+    if (o.userData.ownMaterials) return; // the venue's pieces: made again for the tier (see applyVenue)
+    if (o.material) o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
+    for (const c of o.children) walk(c);
+  })(scene);
+  applyVenue();
 }
 
 let frameMin = 0; // ms between drawings when the rate is capped (0 = draw every frame offered)
@@ -811,7 +1005,9 @@ sweepPoints.frustumCulled = false;
 scene.add(sweepPoints);
 
 // ---------------------------------------------------------------- arm model
-// The phone tells us which way the paddle points, not where the hand is, so the arm is inferred:
+// The phone tells us which way the paddle points and how far out the arm is (see reachIn), and the
+// hand goes between pulled in to the chest and the arm straight out along the paddle (handEnds). For
+// a phone without an accelerometer, and the CPU, how far out is inferred:
 //   - paddle tilted up, even straight up -> elbow bends, hand in front of the chest (ready position)
 //   - paddle tipped back past vertical  -> the arm goes up, paddle above the head (mouse: top of the screen)
 //   - paddle pointing out -> arm partly extended
@@ -871,34 +1067,53 @@ function solveElbow(handPos, rig, out) {
   return out.copy(_ikDir).multiplyScalar(along).addScaledVector(_bend, height);
 }
 
-const _tuck = new THREE.Vector3();
-const _ext = new THREE.Vector3();
-function armPose(d, rig, extend, out, lift = null) {
+// The two ends of the hand's way in and out for a paddle pointing along d (relative to the shoulder):
+// pulled in to the chest (`tuck`), nudged toward where the paddle points, and the arm straight out
+// along the paddle (`ext`). Held upright (and not raised) the tucked hand sits a little lower, in front
+// of the stomach. Reaching across the body goes in front of the chest, not through it. `measured`: the
+// phone measures how far out the arm is, and pulled in means close to the chest. `overhead` (the guessed
+// arm, see armPose) leans the straight arm a little forward, as you would to see it.
+function handEnds(d, rig, measured, overhead, tuck, ext) {
   const s = rig.s;
   const pitch = Math.asin(clamp(d.y, -1, 1));
-  const side = Math.atan2(d.x, -d.z) * rig.hand; // + toward the paddle-hand side
-  // near vertical the side angle means nothing (tiny wobbles swing it round), so it fades out there
-  const sideW = smooth01(Math.cos(pitch) / 0.5);
-  // Overhead. A paddle held straight up in front of your stomach and one held above your head point
-  // the same way, so for the phone the caller passes `lift` (paddle tipped back past vertical).
-  // Without it (mouse, CPU): tilted on toward vertical (~60 deg+) reaches above the head.
-  const overhead = lift == null ? smooth01((pitch - 50 * D2R) / (25 * D2R)) : lift;
-  // tilted up = ready position, hand tucked in front of the chest
-  const tuck = smooth01((pitch - 5 * D2R) / (30 * D2R)) * (1 - overhead);
-  const down = clamp(-pitch / (45 * D2R), 0, 1);
-  const outward = clamp(side / (70 * D2R), 0, 1) * sideW;
-  const across = clamp(-side / (70 * D2R), 0, 1) * sideW;
-  let rho = clamp(0.72 + 0.28 * Math.max(outward, down, overhead) - 0.6 * tuck - 0.25 * across * (1 - down) * (1 - overhead), 0.1, 1);
-  rho += (1 - rho) * extend * 0.7;
-  // tucked: hand in front of the chest, nudged toward where the paddle points; held upright
-  // (and not raised) it sits a little lower, in front of the stomach
   const upright = smooth01((pitch - 50 * D2R) / (30 * D2R)) * (1 - overhead);
-  _tuck.set(0.06 * rig.hand * s + d.x * 0.14 * s, (1.12 - 0.1 * upright) * s, -0.3 * s + d.z * 0.14 * s).sub(rig.shoulder);
-  // extended: straight arm in line with the paddle; reaching across the body goes in front of the chest,
-  // reaching overhead leans a little forward (as you would, and so you can see it in first person)
+  // (pulled in level, the hand is at your chest; pointing down or upright, a little lower)
+  if (measured) tuck.set(0.06 * rig.hand * s + d.x * 0.12 * s, (1.24 + 0.06 * d.y - 0.12 * upright) * s, -0.23 * s + d.z * 0.1 * s);
+  else tuck.set(0.06 * rig.hand * s + d.x * 0.14 * s, (1.12 - 0.1 * upright) * s, -0.3 * s + d.z * 0.14 * s);
+  tuck.sub(rig.shoulder);
   const acrossRaw = Math.max(0, -d.x * rig.hand);
-  _ext.set(d.x, d.y, d.z - acrossRaw * 1.2 - overhead * 0.4).normalize().multiplyScalar((rig.upper + rig.fore) * 0.97);
+  ext.set(d.x, d.y, d.z - acrossRaw * 1.2 - overhead * 0.4).normalize().multiplyScalar((rig.upper + rig.fore) * 0.97);
+}
+
+const _tuck = new THREE.Vector3();
+const _ext = new THREE.Vector3();
+// `k`: how far out the arm is, 0 (pulled in to the chest) .. 1 (straight), when it is known (the phone
+// measures it, see reachIn). Without it the arm is guessed from where the paddle points. `off`: where
+// the hand really is, from the model's place (body frame; see trackHand).
+function armPose(d, rig, extend, out, lift = null, k = null, off = null) {
+  let rho;
+  let overhead = 0;
+  if (k != null) rho = clamp(k, 0, 1);
+  else {
+    const pitch = Math.asin(clamp(d.y, -1, 1));
+    const side = Math.atan2(d.x, -d.z) * rig.hand; // + toward the paddle-hand side
+    // near vertical the side angle means nothing (tiny wobbles swing it round), so it fades out there
+    const sideW = smooth01(Math.cos(pitch) / 0.5);
+    // Overhead. A paddle held straight up in front of your stomach and one held above your head point
+    // the same way, so for the phone the caller passes `lift` (paddle tipped back past vertical).
+    // Without it (CPU): tilted on toward vertical (~60 deg+) reaches above the head.
+    overhead = lift == null ? smooth01((pitch - 50 * D2R) / (25 * D2R)) : lift;
+    // tilted up = ready position, hand tucked in front of the chest
+    const tuck = smooth01((pitch - 5 * D2R) / (30 * D2R)) * (1 - overhead);
+    const down = clamp(-pitch / (45 * D2R), 0, 1);
+    const outward = clamp(side / (70 * D2R), 0, 1) * sideW;
+    const across = clamp(-side / (70 * D2R), 0, 1) * sideW;
+    rho = clamp(0.72 + 0.28 * Math.max(outward, down, overhead) - 0.6 * tuck - 0.25 * across * (1 - down) * (1 - overhead), 0.1, 1);
+    rho += (1 - rho) * extend * 0.7;
+  }
+  handEnds(d, rig, k != null, overhead, _tuck, _ext);
   out.hand.copy(_tuck).lerp(_ext, rho);
+  if (off) out.hand.add(off);
   keepOutOfTorso(out.hand, rig);
   solveElbow(out.hand, rig, out.elbow);
   keepOutOfTorso(out.elbow, rig);
@@ -910,7 +1125,9 @@ function armPose(d, rig, extend, out, lift = null) {
 // where the paddle face sits (relative to the standing shoulder) at the contact yaw, for a range of
 // heights. `crouch`: the body bends its knees when the paddle points down (the player does, the CPU doesn't).
 // `over`: the arm raised above the head (a smash straightens it), paddle from well up to tipped back.
-function buildReachTable(rig, crouch = false) {
+// `measured`: the arm is drawn from how far out it really is (yours), so plan with it PLAN_EXTEND out,
+// and straight for a smash.
+function buildReachTable(rig, crouch = false, measured = false) {
   const table = { fore: [], back: [], over: [], foreTop: -Infinity, overTop: -Infinity };
   const pose = { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 };
   const d = new THREE.Vector3();
@@ -919,7 +1136,7 @@ function buildReachTable(rig, crouch = false) {
     for (let i = 0; i <= 32; i++) {
       const pitch = (-85 + i * 3) * D2R;
       dirFromYawPitch(yaw, pitch, d);
-      armPose(d, rig, PLAN_EXTEND, pose);
+      armPose(d, rig, PLAN_EXTEND, pose, null, measured ? PLAN_EXTEND : null);
       const p = pose.paddle.clone();
       if (crouch) p.y -= crouchFor(pitch) * CROUCH_DROP * rig.s;
       table[side].push(p);
@@ -930,7 +1147,7 @@ function buildReachTable(rig, crouch = false) {
     dirFromYawPitch(rig.hand * 12 * D2R, pitch * D2R, d);
     // In a smash the arm stays up while the paddle whips forward, coming down a little as it goes
     // (see SWING_LIFT_RATE): about as far as it has by the time the paddle points this way.
-    armPose(d, rig, 1, pose, pitch >= 90 ? 1 : Math.exp(-(90 - pitch) / 150));
+    armPose(d, rig, 1, pose, pitch >= 90 ? 1 : Math.exp(-(90 - pitch) / 150), measured ? 1 : null);
     table.over.push(pose.paddle.clone());
   }
   table.foreTop = Math.max(...table.fore.map((p) => p.y));
@@ -990,12 +1207,41 @@ const ctrl = {
   extend: 0.2, // 0 relaxed .. 1 arm straightened by a fast swing
   sweeping: false,
   sweep: null,
+  // how the phone is turning (rad/s, in its own axes), from its last readings: carries the paddle ahead
+  // to where the phone is now (see updateControl)
+  omega: new THREE.Vector3(),
+  spinAcc: 0, // rad/s^2: how fast that turning speeds up (+) or slows down (-)
+  spinTs: 0, // the phone's clock (ms) at its last reading
+  lastTs: -Infinity,
+  oneWay: 0.02, // s: phone -> here, half the round trip the phone measures
+  // how far out your arm is, 0 (phone pulled in to your chest) .. 1 (arm straight), from the distance
+  // the phone travels in and out (see reachIn)
+  reach: 0.85,
+  reachLive: false, // the phone reports the distance it travels (one with an accelerometer)
+  reachP: null, // its last report (metres, its own room's axes)
+  reachSeg: null, // the movement it is measuring (it starts a new one each time it comes to rest)...
+  reachSegK: 0.85, // ...the reach when that one began...
+  reachVoid: false, // ...and whether it turned out to be a step (the body moved, not the arm)
+  reachScale: Number(localStorage.getItem('pb-reach-scale')) || 0.85, // measured travel / the arm model's (calibrated)
+  reachCal: null, // measuring it: pull in, push out
+  reachOver: 0, // how far a move went past an end of the way in and out, kept for a moment (see reachIn)
+  handK: null, // the reach the arm is drawn with this frame (null: guessed from the paddle)
+  // Where your hand really is (see trackHand): how far from the arm model's place, from what the phone
+  // measured it travelled. In a swing, and until the phone next comes to rest after one, the phone
+  // can't measure, and the hand is the model's.
+  handOff: new THREE.Vector3(), // body frame, metres
+  handFree: false, // the hand follows the phone's measured travel (between swings)
+  swingSeg: null, // the phone's movement a swing was in: nothing it measures in that one counts
+  travel: new THREE.Vector3(), // measured travel across the way in and out, since the last frame...
+  travelN: 0, // ...in this many readings...
+  segTravel: new THREE.Vector3(), // ...and since this movement began (a step gives it back)
+  dirPrev: null, // the paddle's direction last frame
 };
 const heightArm = (h) => 0.44 * h - 0.07; // shoulder-to-grip is roughly 44% of height minus the hand
 
 function rebuildPlayerRig() {
   rigP = makeRig(ctrl.heightM, ctrl.hand, ctrl.armLen, PLAYER_PADDLE_SCALE);
-  tableP = buildReachTable(rigP, true);
+  tableP = buildReachTable(rigP, true, true);
   if (vsPeer()) peerSend(helloMsg()); // the other desktop draws us with our height and hand
 }
 
@@ -1023,6 +1269,9 @@ function calibrateCenter() {
   const heading = Math.atan2(fwd.x, fwd.z);
   ctrl.yawFix.setFromAxisAngle(AXIS_Y, Math.PI - heading);
   ctrl.qSmooth.copy(ctrl.yawFix).multiply(ctrl.qRaw);
+  // the arm straight out, pointing at the screen, is exactly where the model puts it
+  ctrl.handOff.set(0, 0, 0);
+  ctrl.dirPrev = null; // (the paddle jumped round with the new forward: that's not a turn of yours)
 }
 
 function basisQuat(dir, normalHint, out) {
@@ -1049,12 +1298,39 @@ function easeLift(target, dt) {
   ctrl.lift += (target - ctrl.lift) * (1 - Math.exp(-dt * rate));
 }
 
+const PHONE_FOLLOW = 150; // 1/s: how fast the paddle closes on the phone's latest reading (~92% a frame at 60 fps)
+const PREDICT_MAX = 0.08; // s: the most the paddle is carried ahead of the phone's last reading...
+const PREDICT_TURN = 0.9; // rad: ...and at most this far round (~50 deg)
+const SENSOR_LAG = 0.01; // s: the phone's own sensors, before a reading is even sent
+const REACH_SWING = 160; // deg/s: a swing straightens the arm (mid-swing the phone can't measure how far it goes)
 const _rawDir = new THREE.Vector3();
 const _qa = new THREE.Quaternion();
+const _qp = new THREE.Quaternion();
+const _axis = new THREE.Vector3();
 function updateControl(dt) {
   if (ctrl.source === 'phone' && ctrl.hasOrientation) {
     const target = _qa.copy(ctrl.yawFix).multiply(ctrl.qRaw);
-    ctrl.qSmooth.slerp(target, 1 - Math.exp(-dt * 40));
+    // Where the phone is now, not where it was: the last reading carried on as the phone was turning,
+    // for as long as it took to get here, and the smoothing below takes to catch up. (A sudden stop
+    // overshoots by that much, for that long.)
+    const age = (performance.now() - ctrl.lastO) / 1000;
+    const w = ctrl.omega.length();
+    if (w > 0.05 && age < 0.15) {
+      const ahead = Math.min(PREDICT_MAX, age + ctrl.oneWay + SENSOR_LAG + 1 / PHONE_FOLLOW);
+      // slowing down, it gets less far (never back the other way): no big overshoot at a stop
+      const slow = Math.min(0, ctrl.spinAcc);
+      const turn = clamp(w * ahead + 0.5 * slow * ahead * ahead, 0, Math.min(w * ahead, PREDICT_TURN));
+      target.multiply(_qp.setFromAxisAngle(_axis.copy(ctrl.omega).divideScalar(w), turn));
+    }
+    // the paddle turns exactly as the phone does: only enough smoothing to hide a late or lost reading
+    ctrl.qSmooth.slerp(target, 1 - Math.exp(-dt * PHONE_FOLLOW));
+    if (ctrl.reachLive) {
+      const degs = ctrl.gyroSpeed / D2R;
+      if (degs > REACH_SWING) {
+        ctrl.reach += (1 - ctrl.reach) * (1 - Math.exp(-dt * clamp((degs - REACH_SWING) / 40, 0, 14)));
+        ctrl.reachOver = 0;
+      }
+    }
     _rawDir.copy(AXIS_Y).applyQuaternion(ctrl.qSmooth);
     const yaw = Math.atan2(_rawDir.x, -_rawDir.z);
     const pitch = Math.asin(clamp(_rawDir.y, -1, 1));
@@ -1063,11 +1339,9 @@ function updateControl(dt) {
     // cock it behind your head). Held straight up it stays in front of you, the ready position.
     const liftTarget = smooth01((_rawDir.z - 0.12) / 0.28) * smooth01((_rawDir.y - 0.55) / 0.3);
     easeLift(liftTarget, dt);
-    const yawG = clamp(yaw * ctrl.gainYaw, -170 * D2R, 170 * D2R);
-    const pitchG = clamp(pitch * ctrl.gainPitch, -85 * D2R, 85 * D2R);
-    dirFromYawPitch(yawG, pitchG, ctrl.dir);
-    const fix = new THREE.Quaternion().setFromUnitVectors(_rawDir.clone().normalize(), ctrl.dir);
-    ctrl.qPaddle.copy(fix).multiply(ctrl.qSmooth);
+    // one to one: no stretching of the angles and no limits, the paddle is the phone
+    ctrl.dir.copy(_rawDir).normalize();
+    ctrl.qPaddle.copy(ctrl.qSmooth);
     ctrl.normal.copy(AXIS_Z).applyQuaternion(ctrl.qPaddle);
   } else if (ctrl.source === 'mouse') {
     const yaw = mouse.x * 115 * D2R;
@@ -1078,6 +1352,260 @@ function updateControl(dt) {
     ctrl.normal.copy(AXIS_Z).applyQuaternion(ctrl.qPaddle);
   }
 }
+
+// A paddle reading from the phone: which way it points (a quaternion, from its own sensors; an older
+// phone page sends the three angles), when (its own clock), how fast it turns, and how far it has
+// travelled. A reading that arrives after a newer one is no use (the direct link doesn't keep order).
+const _qIn = new THREE.Quaternion();
+const _qPrev = new THREE.Quaternion();
+const _qd = new THREE.Quaternion();
+const _spin = new THREE.Vector3();
+function phoneReading(m) {
+  const now = performance.now();
+  const ts = Number.isFinite(m.ts) ? m.ts : now;
+  if (Number.isFinite(m.ts)) {
+    if (ts <= ctrl.lastTs && ts > ctrl.lastTs - 3000) return false;
+    if (ts < ctrl.lastTs) resetPhoneTrack(); // its clock went back: a new phone page
+    ctrl.lastTs = ts;
+  }
+  _qPrev.copy(ctrl.qRaw);
+  const q = m.q;
+  if (Array.isArray(q) && q.length === 4 && q.every(Number.isFinite) && Math.hypot(...q) > 0.5) {
+    // the phone's room has z up; ours has y up (_q1 turns one into the other, as in deviceQuat)
+    ctrl.qRaw.copy(_q1).multiply(_qIn.set(q[0], q[1], q[2], q[3]).normalize());
+  } else deviceQuat(m.a || 0, m.b || 0, m.g || 0, ctrl.qRaw);
+  // how fast, and which way, it turned since its last reading (in its own axes)
+  const dt = (ts - ctrl.spinTs) / 1000;
+  if (ctrl.hasOrientation && ctrl.spinTs && dt > 0.002 && dt < 0.1) {
+    _qd.copy(_qPrev).invert().multiply(ctrl.qRaw);
+    if (_qd.w < 0) _qd.set(-_qd.x, -_qd.y, -_qd.z, -_qd.w); // the short way round
+    const s = Math.hypot(_qd.x, _qd.y, _qd.z);
+    if (s > 1e-7) _spin.set(_qd.x, _qd.y, _qd.z).multiplyScalar((2 * Math.atan2(s, _qd.w)) / s / dt);
+    else _spin.set(0, 0, 0);
+    if (_spin.length() < 60) {
+      const was = ctrl.omega.length();
+      ctrl.omega.lerp(_spin, 0.8); // (a little smoothing: no more, or it overshoots a stop)
+      // how fast that is changing: a swing slowing to a stop is carried ahead less (see updateControl)
+      ctrl.spinAcc += ((ctrl.omega.length() - was) / dt - ctrl.spinAcc) * 0.6;
+    }
+  } else {
+    ctrl.omega.set(0, 0, 0);
+    ctrl.spinAcc = 0;
+  }
+  ctrl.spinTs = ts;
+  reachIn(m);
+  return true;
+}
+
+// a new phone page, or the phone came back: its distance count starts again
+function resetPhoneTrack() {
+  ctrl.reachP = null;
+  ctrl.reachLive = false;
+  ctrl.spinTs = 0;
+  ctrl.omega.set(0, 0, 0);
+  ctrl.spinAcc = 0;
+  ctrl.reachOver = 0;
+  ctrl.handOff.set(0, 0, 0);
+  ctrl.handFree = false;
+  ctrl.swingSeg = null;
+  ctrl.travel.set(0, 0, 0);
+  ctrl.travelN = 0;
+  ctrl.segTravel.set(0, 0, 0);
+  ctrl.dirPrev = null;
+}
+
+// How far out your arm is. The phone counts the distance it travels (in its own room: see phone.js),
+// and only travel along the hand's way in and out counts: for the way the paddle points now, from
+// pulled in to the chest to the arm straight out along it (handEnds). Pulling in to the chest is 0,
+// the arm straight is 1, and it can't go past either, which keeps the count honest: push all the way
+// out (or pull all the way in) and any drift is gone. reachScale is the travel measured while you
+// pulled in and pushed out, over the arm model's (see the calibration below).
+const _rp = new THREE.Vector3();
+const _rd = new THREE.Vector3();
+const _rT = new THREE.Vector3();
+const _rE = new THREE.Vector3();
+function reachIn(m) {
+  const p = m.p;
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) return;
+  _rp.set(p[0], p[1], p[2]).multiplyScalar(0.001); // mm -> m
+  if (!ctrl.reachP) {
+    ctrl.reachP = _rp.clone();
+    ctrl.reachLive = true;
+    ctrl.reachSeg = m.sg;
+    ctrl.reachSegK = ctrl.reach;
+    ctrl.reachVoid = false;
+    return;
+  }
+  _rd.subVectors(_rp, ctrl.reachP);
+  ctrl.reachP.copy(_rp);
+  if (m.sg !== ctrl.reachSeg) {
+    ctrl.reachSeg = m.sg;
+    ctrl.reachSegK = ctrl.reach;
+    ctrl.reachVoid = false;
+    ctrl.segTravel.set(0, 0, 0);
+    ctrl.handFree = true; // a new movement, from rest: the phone measures all of it
+  }
+  // A swing: the phone turns too fast to add up its travel, and as it slows it would start again from
+  // standing still while it is still moving, so the slowing down would read as a move back the other
+  // way. Nothing more in this movement counts (a newer phone page stops adding up itself): the next
+  // one starts from rest, its speed known.
+  if (num(m.w) > REACH_SWING) {
+    ctrl.swingSeg = m.sg;
+    ctrl.handFree = false;
+  }
+  // that movement was a step with the phone in hand (the phone says so once it's sure): the body
+  // moved, not the arm. The arm goes back to how far out it was before it.
+  if (m.sx != null && m.sx === m.sg) {
+    if (!ctrl.reachVoid) {
+      ctrl.reach = ctrl.reachSegK;
+      ctrl.reachOver = 0;
+      ctrl.handOff.sub(ctrl.segTravel);
+      ctrl.segTravel.set(0, 0, 0);
+    }
+    ctrl.reachVoid = true;
+    return;
+  }
+  if (ctrl.reachVoid || m.sg === ctrl.swingSeg || _rd.lengthSq() > 1) return; // (a metre in one reading is a glitch)
+  // the phone's room (z up) -> ours (y up), then turned to face the court as the paddle is
+  _rd.set(_rd.x, _rd.z, -_rd.y).applyQuaternion(ctrl.yawFix);
+  handEnds(ctrl.dir, rigP, true, 0, _rT, _rE);
+  _rE.sub(_rT);
+  const len = Math.max(0.1, _rE.length());
+  _rE.normalize(); // the way out, from pulled in to the arm straight
+  const ds = _rd.dot(_rE); // metres out (+) or in (-)
+  if (ctrl.reachCal) {
+    ctrl.reachCal.way.add(_rd); // (how far the hand really went, to show you)
+    reachCalStep(ds, len);
+  }
+  // Past an end (pulled all the way in, or the arm straight) it can't go, but what went past is kept
+  // for a moment: a move back uses that up first. Otherwise a move sideways with the arm straight (its
+  // way out leans a little sideways) would lose its part along that way going, and keep it coming back.
+  const kWas = ctrl.reach;
+  const kRaw = ctrl.reach + ctrl.reachOver + ds / (len * ctrl.reachScale);
+  ctrl.reach = clamp(kRaw, 0, 1);
+  ctrl.reachOver = kRaw - ctrl.reach;
+  // The rest of it, across that way (sideways, up and down), and what the reach couldn't take at an
+  // end: the hand goes there too (see trackHand). With the arm straight out, a move to the side leans
+  // a little along that way (it starts at the chest): all of the move still shows.
+  _rd.addScaledVector(_rE, -(ctrl.reach - kWas) * len * ctrl.reachScale);
+  ctrl.travel.add(_rd);
+  ctrl.travelN++;
+  ctrl.segTravel.add(_rd);
+}
+
+// Where your hand is. The arm model (armPose) puts it where an arm holds a paddle pointing the way the
+// phone does, as far out as the phone measured. That's right for a swing, which turns from the
+// shoulder, but not for a turn of the wrist (the hand stays put) or a move without turning (the hand
+// goes, the model's doesn't). So between swings, while the phone is measuring, the hand goes where the
+// phone goes: each frame the model's own move for the turn is taken back, and the travel the phone
+// measured put in its place (in and out is `reach`). What the phone adds up drifts a little with every
+// move, so the hand is eased back toward the model's place as it travels (not over time: held still,
+// the hand stays where it is, and the hand of a turned wrist would creep). In a swing, and until the
+// phone comes to rest after one, the hand is the model's: every swing starts the count again.
+const HAND_BACK = 3; // m: the hand eases back to the arm model's place by 63% for this much travel
+const HAND_TO_MODEL = 0.12; // s: in a swing
+const HAND_STRAY = 0.45; // m: the furthest the hand goes from the model's place (at 1.75 m tall)
+const MEASURE_ROT = 35 * D2R; // rad/s: turning faster than this the phone is measuring (it can't be at rest)
+const _handA = { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 };
+const _handB = { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 };
+const _handT = new THREE.Vector3();
+const _handE = new THREE.Vector3();
+const REACH_OVER_TIME = 3; // s: what went past an end of the way in and out is let go in about this long
+function trackHand(dt, k) {
+  const off = ctrl.handOff;
+  ctrl.reachOver *= Math.exp(-dt / REACH_OVER_TIME);
+  const measuring = ctrl.travelN > 0 || ctrl.gyroSpeed > MEASURE_ROT;
+  if (k == null) off.set(0, 0, 0);
+  else if (ctrl.handFree && measuring) {
+    if (ctrl.dirPrev) {
+      armPose(ctrl.dirPrev, rigP, 0, _handA, null, k);
+      armPose(ctrl.dir, rigP, 0, _handB, null, k);
+      off.add(_handA.hand).sub(_handB.hand);
+    }
+    off.add(ctrl.travel).multiplyScalar(Math.exp(-ctrl.travel.length() / HAND_BACK));
+  } else if (!ctrl.handFree) off.multiplyScalar(Math.exp(-dt / HAND_TO_MODEL));
+  ctrl.travel.set(0, 0, 0);
+  ctrl.travelN = 0;
+  const max = HAND_STRAY * rigP.s;
+  if (off.lengthSq() > max * max) off.setLength(max);
+  // A hand can't be further from the shoulder than the arm is long, or inside the chest: what the count
+  // says past that is drift (or the body moved), and is let go, as the reach's own ends do.
+  if (k != null && off.lengthSq() > 0) {
+    handEnds(ctrl.dir, rigP, true, 0, _handT, _handE);
+    _handT.lerp(_handE, clamp(k, 0, 1)); // the model's place
+    _handE.copy(_handT).add(off);
+    const arm = rigP.upper + rigP.fore;
+    if (_handE.lengthSq() > arm * arm) _handE.setLength(arm);
+    keepOutOfTorso(_handE, rigP);
+    off.subVectors(_handE, _handT);
+  }
+  if (!ctrl.dirPrev) ctrl.dirPrev = new THREE.Vector3();
+  ctrl.dirPrev.copy(ctrl.dir);
+}
+
+// --- reach: pull the phone in to your chest and push it back out, three times. That measures how far
+// your hand really travels between the two, so the arm on screen comes in and goes out as far as yours.
+// Each turn (in to out, out to in) is one movement, once it has come back the other way by REACH_TURN.
+const REACH_TURN = 0.05; // m
+const REACH_MOVES = 6;
+function startReachCal() {
+  ctrl.reachCal = { s: 0, dir: 0, ext: 0, last: 0, len: 0, moves: [], lo: 0, hi: 0, way: new THREE.Vector3(), mark: 0, cm: [] };
+}
+function reachCalStep(ds, len) {
+  const c = ctrl.reachCal;
+  c.s += ds;
+  c.lo = Math.min(c.lo, c.s);
+  c.hi = Math.max(c.hi, c.s);
+  c.len = c.len ? c.len + (len - c.len) * 0.05 : len;
+  if (c.dir === 0) {
+    if (Math.abs(c.s) < REACH_TURN) return;
+    c.dir = Math.sign(c.s);
+    c.ext = c.s;
+    return;
+  }
+  if (c.dir > 0 ? c.s > c.ext : c.s < c.ext) c.ext = c.s;
+  else if (Math.abs(c.s - c.ext) >= REACH_TURN) {
+    const d = Math.abs(c.ext - c.last);
+    if (d >= 0.08) {
+      c.moves.push(d);
+      // the hand's real path, not just its part along the arm's way in and out
+      c.cm.push(d * 100 * Math.max(1, c.way.length() / Math.max(0.01, Math.abs(c.s - c.mark))));
+      reachCalProgress();
+    }
+    c.way.set(0, 0, 0);
+    c.mark = c.s;
+    c.last = c.ext;
+    c.dir = -c.dir;
+    c.ext = c.s;
+  }
+  // the last push out ends at rest, not by turning back: done once it has gone most of the way
+  const n = c.moves.length;
+  if (n >= REACH_MOVES || (n >= REACH_MOVES - 1 && Math.abs(c.s - c.last) >= 0.7 * median(c.moves))) finishReachCal();
+}
+function median(a) {
+  const s = [...a].sort((x, y) => x - y);
+  return s.length ? s[Math.floor(s.length / 2)] : 0;
+}
+function reachCalProgress() {
+  const pct = Math.min(1, ctrl.reachCal.moves.length / REACH_MOVES);
+  send({ t: 'reach-progress', pct });
+  setSetup(REACH_TITLE, REACH_TEXT, pct);
+}
+function finishReachCal() {
+  const c = ctrl.reachCal;
+  if (!c) return;
+  ctrl.reachCal = null;
+  const travel = median(c.moves);
+  ctrl.reachScale = clamp(travel / Math.max(0.1, c.len), 0.25, 3);
+  localStorage.setItem('pb-reach-scale', ctrl.reachScale.toFixed(3));
+  ctrl.reach = clamp((c.s - c.lo) / Math.max(0.05, c.hi - c.lo), 0, 1); // where you are now, between in and out
+  ctrl.reachOver = 0;
+  const cm = Math.round(median(c.cm));
+  send({ t: 'reach-done', ok: true, cm });
+  setSetup('Reach measured', `Your hand travels ${cm} cm in and out. Next: tap <b>Start</b> and swing big circles.`, null);
+}
+const REACH_TITLE = 'Pull in, push out';
+const REACH_TEXT = 'Arm straight. Pull the phone in to your chest, then push it back out. <b>3 times</b>.';
 
 // --- 360 reach sweep: record how far the player actually rotates, scale the game arm to match
 const YAW_BINS = 8;
@@ -1121,10 +1649,9 @@ function finishSweep() {
   if (!ctrl.sweeping) return;
   ctrl.sweeping = false;
   const s = ctrl.sweep;
-  const yawSpan = (s.yawMax - s.yawMin) / D2R;
-  const pitchSpan = (s.pitchMax - s.pitchMin) / D2R;
-  ctrl.gainYaw = yawSpan > 20 ? clamp(200 / yawSpan, 1, 1.5) : 1;
-  ctrl.gainPitch = pitchSpan > 20 ? clamp(140 / pitchSpan, 1, 1.4) : 1;
+  // the paddle follows the phone one to one, so a small sweep no longer stretches its angles
+  ctrl.gainYaw = 1;
+  ctrl.gainPitch = 1;
   // Arm length: measured from the sweep when the phone reported enough brisk motion
   // (centripetal acceleration / spin rate^2 = distance from the shoulder), otherwise from height.
   const fromHeight = heightArm(ctrl.heightM);
@@ -1149,12 +1676,14 @@ function stepBall(b, dt, ev) {
   ev.bounce = false;
   ev.cross = false;
   ev.fence = false;
+  ev.impact = 0; // m/s: how hard it hit the court or the fence (for its sound)
   const pz = b.z;
   b.vy -= G * dt;
   b.x += b.vx * dt;
   b.y += b.vy * dt;
   b.z += b.vz * dt;
   if (b.y < BALL_R && b.vy < 0) {
+    ev.impact = -b.vy;
     b.y = BALL_R + (BALL_R - b.y) * BOUNCE_Y;
     b.vy = -b.vy * BOUNCE_Y;
     b.vx *= BOUNCE_XZ;
@@ -1165,12 +1694,14 @@ function stepBall(b, dt, ev) {
   // the fence round the court stops the ball (a smash kicks up and flies into it); above it, it goes over
   if (b.y < FENCE_H) {
     if (Math.abs(b.z) > FENCE_Z - BALL_R && b.z * b.vz > 0) {
+      ev.impact = Math.max(ev.impact, Math.abs(b.vz));
       b.z = Math.sign(b.z) * (FENCE_Z - BALL_R);
       b.vz *= -0.2;
       b.vx *= 0.5;
       ev.fence = true;
     }
     if (Math.abs(b.x) > FENCE_X - BALL_R && b.x * b.vx > 0) {
+      ev.impact = Math.max(ev.impact, Math.abs(b.vx));
       b.x = Math.sign(b.x) * (FENCE_X - BALL_R);
       b.vx *= -0.2;
       b.vz *= 0.5;
@@ -1543,17 +2074,23 @@ function awardPoint(winner, reason, score = null) {
   else if (winner === 'P') match.you++;
   else match.cpu++;
   match.server = winner;
-  updateScore();
+  // the crowd (indoors) cheers every point: the longer the rally the louder, a smash louder still
+  venue.cheer = clamp(0.35 + rally.hits * 0.05 + (rally.smash ? 0.3 : 0), 0.3, 1);
+  venue.msg = matchPoint() || `POINT ${winner === 'P' ? 'YOU' : oppName().toUpperCase()}`;
   const lead = Math.abs(match.you - match.cpu);
   if ((match.you >= WIN_SCORE || match.cpu >= WIN_SCORE) && lead >= 2) {
     match.over = true;
     match.overAt = clock;
     const youWon = match.you > match.cpu;
+    venue.cheer = 1;
+    venue.msg = youWon ? 'YOU WIN' : `${oppName().toUpperCase()} WINS`;
+    updateScore();
     banner(youWon ? 'YOU WIN!' : `${esc(oppName().toUpperCase())} WINS`, `${match.you} – ${match.cpu} · press R or swing hard to play again`, 0);
     sfxWin(youWon);
     sendScore(youWon ? 'You win!' : `${oppName()} wins`, true);
     return;
   }
+  updateScore();
   banner(reason, winner === 'P' ? 'Point: YOU' : `Point: ${esc(oppName())}`, 1500);
   sendScore(reason);
   nextServeAt = clock + 1.7;
@@ -1561,6 +2098,11 @@ function awardPoint(winner, reason, score = null) {
 
 function sendScore(msg, over = false) {
   send({ t: 'score', you: match.you, cpu: match.cpu, msg, over, opp: vsPeer() ? net.peerName : null });
+}
+// one point from winning the match (to WIN_SCORE, by 2): said on the scoreboard
+function matchPoint() {
+  const top = Math.max(match.you, match.cpu);
+  return !match.over && top >= WIN_SCORE - 1 && match.you !== match.cpu ? 'MATCH POINT' : '';
 }
 
 function setupServe() {
@@ -1586,6 +2128,7 @@ function setupServe() {
     else cpuServeAt = clock + 1.4;
   }
   player.spot.copy(player.pos);
+  venue.msg = matchPoint() || (match.server === 'P' ? 'YOUR SERVE' : `${oppName().toUpperCase()} SERVES`);
   updateScore();
 }
 
@@ -1696,7 +2239,9 @@ function phoneGone() {
   if (ctrl.source !== 'phone') return;
   ctrl.source = 'none';
   ctrl.sweeping = false;
+  ctrl.reachCal = null;
   ctrl.phonePlaying = false;
+  resetPhoneTrack();
   pauseMine('gone');
   if (pause.mine) hide('setup');
   // back to the code to scan (with the match link too, if a friend is in it)
@@ -1721,7 +2266,7 @@ function rules(ev) {
       ball.vz = hitterSide * 0.4;
       ball.vx *= 0.3;
       ball.vy = Math.min(0, ball.vy);
-      sfx(180, 0.12, 'sine', 0.25);
+      netSound();
       pointTo(opp(rally.lastHitter), 'Into the net');
       return;
     }
@@ -1775,7 +2320,7 @@ function stepCourt(d, to = null) {
   if ((ball.state === 'held' || (ball.state === 'dead' && !match.over)) && match.server === 'P') after = ' · after your serve';
   else if (up && ball.state === 'live' && player.plan?.target && player.plan.kind === 'bounce') after = ' · after this shot';
   toast(`${up ? '▲' : '▼'} ${STANCES[n].name}${after}`);
-  sfx(up ? 330 : 250, 0.07, 'sine', 0.16);
+  chime(up ? 330 : 250, 0.08, 0.16);
 }
 
 // ---------------------------------------------------------------- hitting
@@ -1829,6 +2374,7 @@ function tryPlayerHit(b0, b1, p0, p1) {
 }
 
 function playerHit(contact, offCenter) {
+  const serve = ball.state === 'held';
   const p = clamp((ctrl.swingPeak - 2) / 13, 0, 1);
   const inAir = rally.bounces === 0; // taken before it bounced (training wants to know)
   // aim from contact timing: meet the ball early (out in front) = cross-court,
@@ -1881,7 +2427,7 @@ function playerHit(contact, offCenter) {
   if (smash) smashFx('SMASH!');
   else {
     trail.material.color.setHex(TRAIL_COLOR);
-    sfx(520 + p * 380, 0.07, 'square', 0.22);
+    hitSound(serve);
   }
   toPhone({ t: 'hit', power: smash ? 1 : p, smash });
 }
@@ -1940,7 +2486,7 @@ function cpuHit(over = false) {
   if (smash) smashFx('SMASH!', 'CPU', true);
   else {
     trail.material.color.setHex(TRAIL_COLOR);
-    sfx(440, 0.07, 'square', 0.18);
+    hitSound();
   }
 }
 
@@ -1957,7 +2503,7 @@ function cpuServe() {
   cpu.swingT = 0.3;
   cpu.swingOver = false;
   planPlayer();
-  sfx(440, 0.07, 'square', 0.18);
+  hitSound(true);
 }
 
 // A smash: the big moment. Shake the view, a heavier sound, an orange trail. theirs: the other side's
@@ -1968,8 +2514,7 @@ function smashFx(text, sub = '', theirs = false) {
   trail.material.color.setHex(0xffa040);
   banner(`<span class="smash">${text}</span>`, sub, 750);
   $('banner').classList.toggle('theirs', theirs);
-  sfx(140, 0.3, 'sawtooth', 0.28);
-  sfx(980, 0.09, 'square', 0.22);
+  playAt('smash', 1, ball.x, ball.y, ball.z);
 }
 
 // ---------------------------------------------------------------- training (the ball machine)
@@ -2175,7 +2720,7 @@ function beginDrill(i) {
   const d = DRILLS[i];
   Object.assign(train, { drill: i, ball: 0, results: [], cur: null, drillAt: Infinity });
   banner(esc(d.name), `${i + 1} of ${DRILLS.length} · ${esc(d.tip)}`, 2600);
-  sfx(523, 0.12, 'triangle', 0.18);
+  chime(523, 0.14, 0.16);
   renderTrain();
   queueBall(2.4);
 }
@@ -2214,8 +2759,7 @@ function feedBall() {
   train.cur = { ...s, fedAt: clock, hit: false, air: false, smash: false };
   trail.material.color.setHex(TRAIL_COLOR);
   machine.kick = 1;
-  sfx(170, 0.1, 'triangle', 0.3);
-  sfx(90, 0.16, 'sine', 0.25);
+  playAt('machine', 1, from.x, from.y, from.z, 0.6);
   planPlayer();
 }
 
@@ -2233,7 +2777,7 @@ function trainTick() {
   if (!train.next) return;
   if (!train.cued && clock >= train.feedAt - 0.55) {
     train.cued = true; // the lamp goes orange and it beeps: here it comes
-    sfx(700, 0.07, 'sine', 0.12);
+    chime(700, 0.07, 0.12);
   }
   if (clock >= train.feedAt && Math.abs(machine.pos.z - machine.goalZ) < 0.02) feedBall();
 }
@@ -2265,7 +2809,7 @@ function trainRules(ev) {
     ball.vz = 0.4;
     ball.vx *= 0.3;
     ball.vy = Math.min(0, ball.vy);
-    sfx(180, 0.12, 'sine', 0.25);
+    netSound();
     trainResult('miss', c.type === 'dink' ? 'Into the net · lift it a little' : 'Into the net');
     return;
   }
@@ -2325,13 +2869,14 @@ function trainResult(kind, text) {
   if (kind === 'target') {
     train.target++;
     train.streak = Math.max(0, train.streak) + 1;
+    venue.cheer = clamp(0.25 + train.streak * 0.1, 0.25, 0.8); // (indoors, the crowd likes it)
     text = train.streak >= 3 ? `On target · ${train.streak} in a row!` : 'On target!';
-    sfx(880, 0.1, 'triangle', 0.2);
-    setTimeout(() => sfx(1320, 0.14, 'triangle', 0.18), 80);
+    chime(880, 0.1, 0.18);
+    chime(1320, 0.16, 0.16, 0.08);
   } else {
     train.streak = Math.min(0, train.streak) - 1; // below zero: balls since the last one on target
-    if (kind === 'in') sfx(620, 0.09, 'triangle', 0.14);
-    else sfx(200, 0.14, 'sine', 0.14);
+    if (kind === 'in') chime(620, 0.1, 0.13);
+    else chime(200, 0.16, 0.14);
   }
   toast(text, 1300);
   renderTrain();
@@ -2402,6 +2947,8 @@ function renderTrain() {
   for (let i = 0; i < d.n; i++) dots += `<i class="${train.results[i] || (i === train.results.length && !train.done ? 'now' : '')}"></i>`;
   $('trDots').innerHTML = dots;
   renderTrainStats();
+  venue.msg = train.done ? 'WARM-UP DONE' : d.name.toUpperCase();
+  updateBoard();
 }
 function renderTrainStats() {
   const t = (train.done ? train.endAt : clock) - train.startAt;
@@ -2464,7 +3011,8 @@ const _l = new THREE.Vector3();
 const _org = new THREE.Vector3();
 const _w = Array.from({ length: 6 }, () => new THREE.Vector3());
 const LEG_LEN = 0.76; // the avatar's leg capsule, hip at 0.80 down to the sole at 0.04
-function drawBody(actor, rig, mirror, dirLocal, extend, paddleQuat, outPaddle, lift = null, crouch = 0) {
+// k: how far out the arm is (0 .. 1) when it is known, off: where the hand really is (see armPose)
+function drawBody(actor, rig, mirror, dirLocal, extend, paddleQuat, outPaddle, lift = null, crouch = 0, k = null, off = null) {
   const av = actor.avatar;
   const s = rig.s;
   const bend = clamp(crouch, 0, 1) * CROUCH_DROP; // in the avatar's own units (before the height scale)
@@ -2475,7 +3023,7 @@ function drawBody(actor, rig, mirror, dirLocal, extend, paddleQuat, outPaddle, l
     leg.scale.y = 1 - bend / LEG_LEN;
     leg.position.y = 0.42 + bend / 2;
   }
-  armPose(dirLocal, rig, extend, _pose, lift);
+  armPose(dirLocal, rig, extend, _pose, lift, k, off);
   const sh = toWorld(rig.shoulder, org, mirror, _w[0]);
   const el = toWorld(_l.copy(rig.shoulder).add(_pose.elbow), org, mirror, _w[1]);
   const hd = toWorld(_l.copy(rig.shoulder).add(_pose.hand), org, mirror, _w[2]);
@@ -2514,11 +3062,19 @@ function updatePlayer(dt) {
     steer(player, target, PLAYER_SPEED, PLAYER_ACCEL, dt);
   }
 
-  const lift = ctrl.source === 'none' ? null : ctrl.lift; // phone tipped back, or the mouse at the top of the screen
+  // How far out the arm is: measured by a phone with an accelerometer; the mouse holds it out as the
+  // plan expects (further on a fast swing). A phone without one: guessed from where it points, raised
+  // overhead when tipped back past vertical (`lift`).
+  let k = null;
+  if (ctrl.source === 'phone' && ctrl.reachLive) k = ctrl.reach;
+  else if (ctrl.source === 'mouse') k = PLAN_EXTEND + (1 - PLAN_EXTEND) * ctrl.extend;
+  ctrl.handK = k;
+  trackHand(dt, ctrl.source === 'phone' && ctrl.reachLive ? k : null); // and where the hand really is
+  const lift = ctrl.source === 'none' || k != null ? null : ctrl.lift;
   // paddle pointing down bends your knees (not while calibrating: the sweep measures the arm alone)
   const crouchTarget = phase === 'setup' ? 0 : crouchFor(Math.asin(clamp(ctrl.dir.y, -1, 1)));
   ctrl.crouch += (crouchTarget - ctrl.crouch) * (1 - Math.exp(-dt * 8));
-  playerShoulderW.copy(drawBody(player, rigP, false, ctrl.dir, ctrl.extend, ctrl.qPaddle, _paddleW, lift, ctrl.crouch));
+  playerShoulderW.copy(drawBody(player, rigP, false, ctrl.dir, ctrl.extend, ctrl.qPaddle, _paddleW, lift, ctrl.crouch, k, ctrl.handOff));
   paddlePrev.copy(paddleNow);
   paddleNow.copy(_paddleW);
 
@@ -2767,6 +3323,8 @@ function updateCamera(dt) {
   player.avatar.head.visible = !pov;
   player.avatar.cap.visible = !pov;
   playerBlob.visible = !pov; // your own disc sits right under the camera: a smudge, and no help
+  // first person: no arms, just the paddle, so nothing sits between you and the ball
+  for (const arm of [player.avatar.arm, player.avatar.off]) for (const m of Object.values(arm)) m.visible = !pov;
   let fov = CHASE_FOV + (viewWidth.fov - VIEW_WIDTHS[0].fov) * 0.75;
   if (phase === 'setup') {
     // calibration: look over your own shoulder so you can see the arm and the reach you sweep
@@ -2801,8 +3359,10 @@ function updateCamera(dt) {
       _toBall.set(ball.x, ball.y, ball.z).sub(_eye).normalize();
       _want.lerp(_toBall, w).normalize();
     }
-    // paddle raised above your head: look up at it
-    const upW = smooth01((paddleNow.y - _eye.y) / 0.5) * 0.7;
+    // paddle raised above your head for a smash (cocked back: lift): look up at it. When the arm is
+    // measured (or the mouse), it also goes up whenever it's held straight out pointing up: then the
+    // paddle stays above you, out of view, as it would, and only the smash turns your eyes up.
+    const upW = smooth01((paddleNow.y - _eye.y) / 0.5) * 0.7 * (ctrl.handK == null ? 1 : ctrl.lift);
     if (upW > 0) {
       _toBall.copy(paddleNow).sub(_eye).normalize();
       _want.lerp(_toBall, upW).normalize();
@@ -2839,6 +3399,38 @@ function updateCamera(dt) {
     camera.fov += (fov - camera.fov) * (1 - Math.exp(-dt * 6));
     camera.updateProjectionMatrix();
   }
+  fadeOwnPaddle(pov);
+}
+
+// First person, the paddle pulled in close to your face would fill the screen. There it turns
+// see-through, so the ball stays in view (as with something held that close: you see round it).
+const FADE_NEAR = 0.3; // m from your eyes: as see-through as it gets (FADE_MIN)...
+const FADE_FAR = 0.55; // ...and solid again from here
+const FADE_MIN = 0.35;
+const _seeThrough = new WeakMap(); // a material (or a mesh's list of them) -> its see-through copy
+function seeThroughOf(mat) {
+  let s = _seeThrough.get(mat);
+  if (!s) {
+    s = Array.isArray(mat) ? mat.map((m) => m.clone()) : mat.clone();
+    for (const m of [].concat(s)) m.transparent = true;
+    _seeThrough.set(mat, s);
+  }
+  return s;
+}
+// (only your own paddle: the copies keep the CPU's, which shares its materials, solid)
+function fadeOwnPaddle(pov) {
+  const a = pov ? FADE_MIN + (1 - FADE_MIN) * smooth01((paddleNow.distanceTo(camera.position) - FADE_NEAR) / (FADE_FAR - FADE_NEAR)) : 1;
+  player.avatar.paddle.traverse((o) => {
+    if (!o.isMesh) return;
+    if (a > 0.999) {
+      if (o.userData.solid) o.material = o.userData.solid;
+      o.userData.solid = null;
+      return;
+    }
+    if (!o.userData.solid) o.userData.solid = o.material;
+    o.material = seeThroughOf(o.userData.solid);
+    for (const m of [].concat(o.material)) m.opacity = a;
+  });
 }
 
 // ---------------------------------------------------------------- HUD
@@ -2864,6 +3456,7 @@ function updateScore() {
   $('oppName').textContent = oppName();
   $('youServe').classList.toggle('on', match.server === 'P');
   $('cpuServe').classList.toggle('on', match.server === 'A');
+  updateBoard(); // and the one in the scene
 }
 // where you are on the court (bottom of the screen), and a short note above it
 function showCourt() {
@@ -2900,6 +3493,14 @@ function updateStatus() {
   $('stView').textContent = viewWidth.name;
   $('stGuide').textContent = guide.on ? 'On' : 'Off';
   $('stGfx').textContent = `${gfx.name} · ${gfxNote}`;
+  $('stVenue').textContent = VENUE_NAMES[venue.id];
+  // A browser lets a page make sound only once you've clicked it or pressed a key: playing from the
+  // phone alone, you may never have. Say so, once, as the match starts.
+  $('stSound').textContent = soundOn() ? 'On' : 'Off · click or press a key here';
+  if (!soundOn() && phase === 'play' && !audio.hinted) {
+    audio.hinted = true;
+    toast('Click or press a key on this screen for sound', 4000);
+  }
   $('stSwing').textContent = `${Math.round(ctrl.swingPeak * 3.6)} km/h${lastHitSpeed ? ` · last ${Math.round(lastHitSpeed * 3.6)}${lastHitSmash ? ' smash' : ''}` : ''}`;
   $('stCourt').textContent = STANCES[player.stance].name;
   let online = 'Off';
@@ -2917,30 +3518,133 @@ function updateStatus() {
 setInterval(updateStatus, 200);
 
 // ---------------------------------------------------------------- sound
+// The court's sounds are made once, at the start (see sounds.js). Each plays where it happens: left
+// or right of you as you look, quieter and duller the further off (their baseline is 13 m from you),
+// with a little of the court's echo, more of it from far away. The game's own signals (a step taken,
+// a ball on its way, a result) are soft chimes, not on the court.
 let actx = null;
+const audio = { out: null, echo: null, bank: null, hinted: false };
 function unlockAudio() {
   try {
-    actx = actx || new AudioContext();
-    actx.resume();
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      setupAudio();
+    }
+    if (actx.state !== 'running') actx.resume().catch(() => {});
   } catch {}
 }
+const soundOn = () => !!audio.bank && actx.state === 'running';
+function setupAudio() {
+  const out = actx.createGain();
+  out.gain.value = 0.85;
+  // a cap on the loudest moments, so a pile of sounds at once never distorts
+  const cap = actx.createDynamicsCompressor();
+  cap.threshold.value = -6;
+  cap.knee.value = 6;
+  cap.ratio.value = 4;
+  cap.attack.value = 0.001;
+  cap.release.value = 0.1;
+  out.connect(cap).connect(actx.destination);
+  audio.out = out;
+  const echo = actx.createConvolver();
+  echo.normalize = false; // (its level is set in courtEcho)
+  echo.buffer = toBuffer(courtEcho(actx.sampleRate));
+  echo.connect(out);
+  audio.echo = echo;
+  const made = makeSounds(actx.sampleRate);
+  for (const k of Object.keys(made)) made[k] = made[k].map((takes) => takes.map((x) => toBuffer([x])));
+  audio.bank = made;
+}
+function toBuffer(chans) {
+  const b = actx.createBuffer(chans.length, chans[0].length, actx.sampleRate);
+  chans.forEach((x, i) => b.getChannelData(i).set(x));
+  return b;
+}
+// (tried at once: a page opened by a click on this site may play straight away; otherwise the first
+// click or key here starts it, and until then the status panel says so)
+unlockAudio();
 window.addEventListener('pointerdown', unlockAudio);
 window.addEventListener('keydown', unlockAudio);
-function sfx(freq, dur, type = 'triangle', vol = 0.2) {
-  if (!actx || actx.state !== 'running') return;
-  const o = actx.createOscillator();
+
+// A sound on the court, at (x, y, z): `level` 0 .. 1 picks how hard (for those that have levels),
+// `vol` how loud it is up close.
+const _sndEar = new THREE.Vector3();
+const _sndRel = new THREE.Vector3();
+const _sndRight = new THREE.Vector3();
+function playAt(name, level, x, y, z, vol = 1) {
+  if (!soundOn()) return;
+  const set = audio.bank[name];
+  const takes = set[Math.round(clamp(level, 0, 1) * (set.length - 1))];
+  const src = actx.createBufferSource();
+  src.buffer = takes[Math.floor(Math.random() * takes.length)];
+  src.playbackRate.value = 1 + (Math.random() - 0.5) * 0.05; // (no two quite alike)
+  // from your ears, with left and right as you see it
+  _sndEar.set(player.pos.x, 1.6 * rigP.s - player.drop, player.pos.z);
+  _sndRel.set(x, y, z).sub(_sndEar);
+  const d = _sndRel.length();
+  _sndRight.setFromMatrixColumn(camera.matrixWorld, 0);
+  const dull = actx.createBiquadFilter(); // the air takes the edge off a far sound
+  dull.type = 'lowpass';
+  dull.frequency.value = 18000 / (1 + d / 7);
+  dull.Q.value = -3; // (dB: no bump at the cut)
   const g = actx.createGain();
-  o.type = type;
-  o.frequency.setValueAtTime(freq, actx.currentTime);
-  o.frequency.exponentialRampToValueAtTime(freq * 0.5, actx.currentTime + dur);
-  g.gain.setValueAtTime(vol, actx.currentTime);
-  g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
-  o.connect(g).connect(actx.destination);
-  o.start();
-  o.stop(actx.currentTime + dur);
+  g.gain.value = vol / (1 + Math.max(0, d - 1) / 4); // their baseline: a quarter as loud as your paddle
+  let node = src.connect(dull).connect(g);
+  if (actx.createStereoPanner) {
+    const pan = actx.createStereoPanner();
+    pan.pan.value = clamp((_sndRel.dot(_sndRight) / Math.max(d, 0.5)) * 0.8, -0.8, 0.8);
+    node = node.connect(pan);
+  }
+  node.connect(audio.out);
+  if (!gfx.cheap) {
+    // (a TV skips the echo)
+    const send = actx.createGain();
+    send.gain.value = Math.min(1, 0.4 + 0.045 * d);
+    node.connect(send).connect(audio.echo);
+  }
+  src.start();
+}
+
+// paddle on ball, as loud and sharp as the shot that comes off it: a dink (5 m/s) .. a drive (17 m/s+).
+// A serve is an underhand stroke, never hit flat out: its pop stays round and moderate, however fast
+// the ball leaves (a hard serve got the drive's loudest, sharpest crack, and sounded like a smash).
+const SERVE_SOUND = 0.4; // the most a serve's pop gets, of the scale above
+function hitSound(serve = false) {
+  let lv = clamp((Math.hypot(ball.vx, ball.vy, ball.vz) - 5) / 12, 0, 1);
+  if (serve) lv = SERVE_SOUND * Math.sqrt(lv);
+  playAt('hit', lv, ball.x, ball.y, ball.z, 0.45 + 0.55 * lv);
+}
+// the ball on the court, or into the fence, as hard as it came in (see stepBall)
+function courtSounds(ev) {
+  if (ev.bounce && ev.impact > 0.8) playAt('bounce', (ev.impact - 0.8) / 7, ball.x, 0, ball.z, 0.3 + 0.35 * clamp(ev.impact / 8, 0, 1));
+  if (ev.fence && ev.impact > 1) playAt('fence', 1, ball.x, ball.y, ball.z, 0.25 + 0.4 * clamp(ev.impact / 15, 0, 1));
+}
+const netSound = () => playAt('net', 1, ball.x, Math.max(ball.y, 0.4), ball.z, 0.7);
+
+// a soft bell for the game's own signals: the note, with a little of the octave above. `delay` s.
+function chime(freq, dur = 0.12, vol = 0.14, delay = 0) {
+  if (!soundOn()) return;
+  const t = actx.currentTime + delay;
+  const g = actx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.08);
+  g.connect(audio.out);
+  for (const [mul, a] of [
+    [1, 1],
+    [2, 0.2],
+  ]) {
+    const o = actx.createOscillator();
+    o.frequency.value = freq * mul;
+    const og = actx.createGain();
+    og.gain.value = a;
+    o.connect(og).connect(g);
+    o.start(t);
+    o.stop(t + dur + 0.1);
+  }
 }
 function sfxWin(won) {
-  (won ? [523, 659, 784, 1046] : [392, 330, 262]).forEach((f, i) => setTimeout(() => sfx(f, 0.25, 'triangle', 0.2), i * 140));
+  (won ? [523, 659, 784, 1046] : [392, 330, 262]).forEach((f, i) => chime(f, 0.28, 0.17, i * 0.14));
 }
 
 // ---------------------------------------------------------------- networking
@@ -2980,7 +3684,7 @@ setInterval(() => send({ t: 'ka' }), 30000);
 // goes straight between them. The server only carries the setup ('rtc' messages); until the link opens,
 // or if it can't be made, everything goes through the server as before.
 const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
-const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'gfx', 'mode', 'ping']);
+const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'reach', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'gfx', 'venue', 'mode', 'ping']);
 const rtc = { pc: null, ch: null, early: [] };
 const rtcOpen = () => rtc.ch?.readyState === 'open';
 function rtcStop() {
@@ -3097,6 +3801,8 @@ function onMessage(m) {
       ctrl.source = 'phone';
       ctrl.hasOrientation = false;
       ctrl.gyroSeen = false;
+      ctrl.lastTs = -Infinity; // a new page: its own clock starts again
+      resetPhoneTrack();
       ctrl.phonePlaying = false; // (it says so if it is: see 'setup')
       ctrl.lastO = performance.now();
       hide('lobby');
@@ -3106,6 +3812,7 @@ function onMessage(m) {
       send({ t: 'zone-state', zone: zone.id });
       send({ t: 'view-state', view: viewWidth.id });
       send({ t: 'gfx-state', gfx: gfx.id });
+      send({ t: 'venue-state', venue: venue.id });
       send({ t: 'mode-state', train: train.on });
       send({ t: 'stance', n: player.stance });
       if (phase !== 'play') {
@@ -3132,10 +3839,10 @@ function onMessage(m) {
       phoneGone();
       break;
     case 'o': // orientation stream
+      if (!phoneReading(m)) break; // (older than one already here)
       ctrl.lastO = performance.now();
       // awake again, or back on its play screen after reconnecting: a paused match goes on
       if (pause.mine === 'quiet' || (pause.mine && ctrl.phonePlaying)) resumeMine();
-      deviceQuat(m.a || 0, m.b || 0, m.g || 0, ctrl.qRaw);
       ctrl.gyroSpeed = (m.w || 0) * D2R;
       if (m.w > 120) ctrl.gyroSeen = true; // deg/s: any brisk move shows the rotation rate is real
       if (!ctrl.hasOrientation) {
@@ -3155,10 +3862,21 @@ function onMessage(m) {
       break;
     case 'center':
       calibrateCenter();
+      ctrl.reach = 1; // the arm is straight out (as the phone asks), whatever drift came before
+      ctrl.reachOver = 0;
       if (phase === 'setup' || pause.mine) {
         reachSphere.visible = true;
-        setSetup('Centered', 'Next: tap <b>Start</b> and swing big circles.', null);
+        setSetup('Centered', 'Next: follow the step on your phone.', null);
       } else banner('Recentered', '', 700);
+      break;
+    case 'reach': // measuring how far your hand goes in and out (Skip on the phone: on is false)
+      if (m.on) {
+        startReachCal();
+        setSetup(REACH_TITLE, REACH_TEXT, 0);
+      } else {
+        ctrl.reachCal = null;
+        setSetup('Centered', 'Next: tap <b>Start</b> and swing big circles.', null);
+      }
       break;
     case 'sweep':
       if (m.on) {
@@ -3194,6 +3912,9 @@ function onMessage(m) {
     case 'gfx': // graphics quality picked on the phone (a TV wants Low)
       setGfx(GFX_TIERS.find((t) => t.id === m.gfx));
       break;
+    case 'venue': // outdoor or indoor, picked on the phone
+      setVenue(String(m.venue));
+      break;
     case 'view': // view width picked on the phone
       setViewWidth(VIEW_WIDTHS.find((w) => w.id === m.view));
       break;
@@ -3206,6 +3927,7 @@ function onMessage(m) {
       break;
     case 'ping':
       toPhone({ t: 'pong', id: m.id });
+      if (Number.isFinite(m.l)) ctrl.oneWay = clamp(m.l, 0, 250) / 1000; // half its last round trip
       break;
     case 'rtc': // setting up the direct link, from the phone
       onRtc(m);
@@ -3222,7 +3944,7 @@ const REASONS = ['Into the net', 'Fault', 'Out!', 'Missed it', 'Winner!'];
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const netUi = { open: false }; // the online panel during play (O); while the lobby shows it is always there
 // their avatar as drawn (eased toward the latest pose they sent)
-const remPose = { dir: new THREE.Vector3(0.35, -0.8, -0.45).normalize(), q: new THREE.Quaternion(), ext: 0.5, lift: null, crouch: 0 };
+const remPose = { dir: new THREE.Vector3(0.35, -0.8, -0.45).normalize(), q: new THREE.Quaternion(), ext: 0.5, lift: null, crouch: 0, k: null, off: new THREE.Vector3() };
 const _fixFrom = new THREE.Vector3();
 const _remDir = new THREE.Vector3();
 const _remQ = new THREE.Quaternion();
@@ -3307,10 +4029,11 @@ function onPaired(role, name) {
   // their avatar starts from where the CPU's was
   remPose.dir.set(-cpu.armDir.x, cpu.armDir.y, -cpu.armDir.z);
   remPose.q.copy(cpu.avatar.paddle.quaternion);
-  Object.assign(remPose, { ext: 0.5, lift: null, crouch: 0 });
+  Object.assign(remPose, { ext: 0.5, lift: null, crouch: 0, k: null });
+  remPose.off.set(0, 0, 0);
   peerSend(helloMsg());
   peerSend({ k: 'ping', t: performance.now() });
-  sfx(660, 0.15, 'triangle', 0.2);
+  chime(660, 0.16, 0.16);
   netUi.open = false;
   if (phase === 'play') waitForPeer();
   // (on the start screen it says so there, with the code to scan next)
@@ -3412,7 +4135,7 @@ function peerHello(d) {
 // their pose, turned half round into our frame
 function peerState(d) {
   if (!Array.isArray(d.p) || !Array.isArray(d.d) || !Array.isArray(d.q)) return;
-  const r = net.remote || (net.remote = { pos: new THREE.Vector3(), dir: remPose.dir.clone(), q: remPose.q.clone(), ext: 0.5, lift: null, crouch: 0 });
+  const r = net.remote || (net.remote = { pos: new THREE.Vector3(), dir: remPose.dir.clone(), q: remPose.q.clone(), ext: 0.5, lift: null, crouch: 0, k: null, off: new THREE.Vector3() });
   r.pos.set(clamp(-num(d.p[0]), -12, 12), 0, clamp(-num(d.p[1]), -16, 16));
   // the paddle direction is in their body's frame (their body faces -Z in their world): use it as is
   _remDir.set(num(d.d[0]), num(d.d[1]), num(d.d[2]));
@@ -3422,6 +4145,9 @@ function peerState(d) {
   r.ext = clamp(num(d.e), 0, 1);
   r.lift = d.l == null ? null : clamp(num(d.l), 0, 1);
   r.crouch = clamp(num(d.c), 0, 1);
+  r.k = d.rk == null ? null : clamp(num(d.rk), 0, 1); // (an older page doesn't send it: their arm is guessed)
+  if (r.k != null && Array.isArray(d.o) && d.o.length === 3) r.off.set(clamp(num(d.o[0]), -0.6, 0.6), clamp(num(d.o[1]), -0.6, 0.6), clamp(num(d.o[2]), -0.6, 0.6));
+  else r.off.set(0, 0, 0);
 }
 
 function drawRemote(dt) {
@@ -3434,8 +4160,10 @@ function drawRemote(dt) {
     remPose.ext += (r.ext - remPose.ext) * k;
     remPose.lift = r.lift == null ? null : remPose.lift == null ? r.lift : remPose.lift + (r.lift - remPose.lift) * k;
     remPose.crouch += (r.crouch - remPose.crouch) * k;
+    remPose.k = r.k == null ? null : remPose.k == null ? r.k : remPose.k + (r.k - remPose.k) * k;
+    remPose.off.lerp(r.off, k);
   }
-  drawBody(cpu, rigA, true, remPose.dir, remPose.ext, remPose.q, null, remPose.lift, remPose.crouch);
+  drawBody(cpu, rigA, true, remPose.dir, remPose.ext, remPose.q, null, remPose.lift, remPose.crouch, remPose.k, remPose.k == null ? null : remPose.off);
 }
 
 // They hit the ball: take it from them, caught up for the time the message took to get here.
@@ -3462,7 +4190,7 @@ function peerHit(d) {
   if (rally.smash) smashFx('SMASH!', esc(net.peerName), true);
   else {
     trail.material.color.setHex(TRAIL_COLOR);
-    sfx(440, 0.07, 'square', 0.18);
+    hitSound(rally.hits === 1); // (the rally's first hit is their serve)
   }
   const steps = Math.round(clamp(net.rtt / 2, 0, 0.15) / DT);
   for (let i = 0; i < steps && ball.state === 'live'; i++) {
@@ -3500,6 +4228,10 @@ function netTick(nowMs) {
       l: ctrl.source === 'none' ? null : r3(ctrl.lift),
       q: [r3(q.x), r3(q.y), r3(q.z), r3(q.w)],
       c: r3(ctrl.crouch),
+      // how far out the arm is, when it's known (see armPose), and where the hand is off the model's place
+      // (see trackHand). (Not `k`: that's what kind of message this is.)
+      rk: ctrl.handK == null ? null : r3(ctrl.handK),
+      o: ctrl.handK == null ? null : [r3(ctrl.handOff.x), r3(ctrl.handOff.y), r3(ctrl.handOff.z)],
     });
   }
   const pc = net.pendingCall;
@@ -3662,6 +4394,11 @@ function useMouse() {
     const b = e.target.closest('button[data-level]');
     if (b) setLevel(Number(b.dataset.level));
   });
+  $('venueSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-venue]');
+    if (b) setVenue(b.dataset.venue);
+  });
+  for (const b of document.querySelectorAll('#venueSeg button')) b.classList.toggle('sel', b.dataset.venue === venue.id);
   renderLobby();
 }
 
@@ -3733,6 +4470,8 @@ window.addEventListener('keydown', (e) => {
     stepZone(1);
   } else if (k === '=' || k === '+') {
     stepZone(-1);
+  } else if (k === 'l') {
+    setVenue(VENUE_IDS[(VENUE_IDS.indexOf(venue.id) + 1) % VENUE_IDS.length]); // outdoor, indoor, round again
   } else if (k === 'v') {
     view.mode = view.mode === 'pov' ? 'chase' : 'pov';
     banner(view.mode === 'pov' ? 'First-person view' : 'Chase view', '', 800);
@@ -3825,7 +4564,7 @@ function frame(now) {
       _b0.set(ball.x, ball.y, ball.z);
       if (ball.state === 'live' || ball.state === 'dead') {
         stepBall(ball, DT, _stepEv);
-        if (_stepEv.bounce && Math.abs(ball.vy) > 0.5) sfx(260, 0.05, 'sine', 0.12);
+        courtSounds(_stepEv);
         if (ball.state === 'live') (train.on ? trainRules : rules)(_stepEv);
       }
       _b1.set(ball.x, ball.y, ball.z);
@@ -3848,10 +4587,12 @@ function frame(now) {
   // judged just as finely as at full rate — it is the GPU that cannot keep up, not this.
   if (frameMin && now - lastDraw < frameMin) return;
   watchPace(now - lastDraw, now);
+  tickVenue(Math.min(0.1, (now - lastDraw) / 1000)); // (only what is drawn: the crowd, the clouds)
   lastDraw = now;
 
   updateGuide();
   updateBlobs();
+  watchBoard(now);
   // the shadow map is a second pass over the whole scene; on the middle tier every other frame is plenty
   if (renderer.shadowMap.enabled && !renderer.shadowMap.autoUpdate) renderer.shadowMap.needsUpdate = ++shadowTick % gfx.shadowEvery === 0;
   renderer.render(scene, camera);
@@ -3878,10 +4619,16 @@ window.__game = {
   view,
   onMessage,
   renderer, // renderer.info.render.calls is the per-frame cost, when a screen is struggling
+  scene,
+  camera,
   setGfx,
   GFX_TIERS,
   get gfx() {
     return { tier: gfx.id, step: gfxStep, drawing: gfxNote, shadows: renderer.shadowMap.enabled, capped: frameMin > 0 };
+  },
+  setVenue,
+  get venue() {
+    return { id: venue.id, loaded: !!venue.mod, board: venue.shown && JSON.parse(venue.shown) };
   },
   get phase() {
     return phase;
@@ -3915,6 +4662,10 @@ window.__game = {
   camera,
   get clock() {
     return clock;
+  },
+  playAt, // (a court sound by name, at a spot: see the sound section)
+  get sound() {
+    return { on: soundOn(), state: actx ? actx.state : 'none', rate: actx ? actx.sampleRate : 0 };
   },
   net,
   onPeer,
