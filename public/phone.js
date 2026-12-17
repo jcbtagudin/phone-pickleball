@@ -10,6 +10,7 @@
   let lastSend = 0;
   let rotSpeed = 0; // deg/s magnitude from devicemotion
   let stanceShown = 0; // the court spot the ladder shows: the monitor's word, or a step just sent
+  let felt = null; // a step the phone felt and sent, until the monitor says whether it took it: { d, at, cm }
   let gotOrientation = false;
   let wakeLock = null;
   let armAcc = null; // arm-length measurement during the sweep: least squares of accel.y vs spin^2
@@ -281,6 +282,13 @@
         flash();
         break;
       case 'stance': // where you are on the court, from the monitor
+        // a step the phone felt, and the monitor took it (not your arm): show it now
+        if (felt && performance.now() - felt.at < 1500 && m.n !== stanceShown) {
+          flashArrow(felt.d);
+          if (navigator.vibrate) navigator.vibrate(20);
+          $('stepInfo').textContent = `Last step: ${felt.d > 0 ? 'in ▲' : 'back ▼'} · moved ${felt.cm} cm`;
+          felt = null;
+        }
         showStance(m.n);
         break;
       case 'guide-state':
@@ -341,7 +349,11 @@
     if (reach.on) {
       msg.p = reach.p.map((v) => Math.round(v * 1000));
       msg.sg = reach.seg;
-      if (reach.stepSeg === reach.seg) msg.sx = reach.seg; // that movement was a step (see detectStep)
+      if (reach.swung || reach.junkSeg === reach.seg) msg.sw = 1; // a swing, a knock or a bad count in this movement: it doesn't count
+      if (reach.stepSeg === reach.seg) {
+        msg.sx = reach.seg; // that movement felt like a step (see detectStep)...
+        msg.sd = reach.stepDir; // ...this way (+1 toward the screen)
+      }
     }
     send(msg);
   }
@@ -453,59 +465,126 @@
 
   // ---------- reach: how far the phone travels, so the paddle comes in when you pull it in to your body
   // The phone can't see where it is, but it feels every move: its acceleration, turned into the room
-  // and added up twice, is how far it went. Added up for long that drifts, so the speed goes back to
-  // zero whenever the phone is still (it can't be moving then), and in between it slowly fades. A swing
-  // is left to the monitor (it straightens the arm): mid-swing the readings are too big to add up well,
-  // and after one, until the phone next comes to rest, its speed isn't known (it was moving fast when
-  // the adding up stopped), so nothing is added up then either. The monitor turns the distance into
-  // where your hand is: how far out your arm is, from what it measured while you pulled in and pushed
-  // out, and the rest of the move (sideways, up, down) as it is. Each movement (rest to rest) has a
-  // number, so a step can take its back.
+  // and added up twice, is how far it went. Each movement is added up from one still moment to the next.
+  // At the still moment the phone isn't moving, so the speed the count has left then is error that
+  // built up over the movement (the sensor is never exact): it goes back to zero, and the distance that
+  // error added comes off too. Much speed left means the count went wrong (a reading that was out, or
+  // a turn too quick to follow), and that movement doesn't count at all. A swing is left to the monitor
+  // (it straightens the arm): mid-swing the readings are too big to add up well, and after one, until
+  // the phone next comes to rest, its speed isn't known (it was moving fast when the adding up stopped),
+  // so nothing is added up then either. The monitor turns the distance into where your hand is: how far
+  // out your arm is, from what it measured while you pulled in and pushed out, and the rest of the move
+  // (sideways, up, down) as it is. Each movement (rest to rest) has a number, so a step, a swing or a
+  // count gone wrong can take its back.
   const REACH = {
-    swing: 160, // deg/s: turning faster than this is a swing
-    still: 0.45, // m/s^2: the phone is still below this...
+    // deg/s: turning faster than this is a swing (as the monitor has it). Pulling the phone in to your
+    // chest tips it up quickly too (300-450 deg/s when it's quick), but slower than a swing: measured.
+    swing: 500,
+    // A stop is told from the acceleration smoothed over this long (s): a hand's tremor and the sensor's
+    // noise average out, a real move's push and brake don't...
+    smooth: 0.08,
+    // ...the phone is still below this much of it (m/s^2), less by stillDrop per m/s the count says it is
+    // going (but at least stillMin): in the middle of a slow, smooth move the acceleration is near zero
+    // too, and that isn't a stop. A movement that has gone on for `long` takes any calm moment for a
+    // stop (below stillLong): the count is never stuck going because of a reading that is a little out...
+    still: 0.35,
+    stillDrop: 0.8,
+    stillMin: 0.12,
+    stillLong: 0.45,
     stillRot: 35, // ...turning slower than this (deg/s)...
-    stillTime: 0.08, // ...for this long (s)...
-    stillPerSpeed: 0.5, // ...and this much longer (s) per m/s it was going: mid-way through a smooth move
-    // the acceleration is near zero too, for longer the slower the move
-    fade: 1.2, // s: the speed fades with this time constant (drift can't build up)
-    maxSpeed: 4, // m/s
+    stillTime: 0.1, // ...for this long (s)...
+    stillPerSpeed: 2, // ...and this much longer (s) per m/s the count says it is going...
+    stillMax: 0.8, // ...but never longer than this (s)
+    biasRate: 0.006, // per reading at rest: how quickly it learns what "no acceleration" reads (~3 s)
+    // m/s^2 (smoothed): a movement began where the acceleration rose past this, a moment before it was
+    // clear that it had: a slow, gentle start is added up too
+    start: 0.08,
+    long: 2.5, // s (see stillLong)
+    // m/s: stopping with more speed than this left, the count went wrong: that movement doesn't count
+    // (a good one is out by 0.2 at most)
+    junk: 0.35,
+    // m/s: faster than a hand takes the phone without swinging it (a snap to your chest is ~2.5): a knock
+    // or a jolt (or a reading that went wrong), not a move. That movement isn't counted, as with a swing.
+    maxSpeed: 4,
   };
-  const reach = { on: false, v: [0, 0, 0], p: [0, 0, 0], bias: [0, 0, 0], still: 0, seg: 0, moving: false, stepSeg: -1, swung: false };
+  const reach = { on: false, v: [0, 0, 0], p: [0, 0, 0], bias: [0, 0, 0], lp: [0, 0, 0], hist: [], still: 0, seg: 0, moving: false, stepSeg: -1, stepDir: 0, swung: false, junkSeg: -1, t: 0 };
+  // one reading's worth: w the acceleration (room axes), dt how long it lasted
+  function addUp(w, dt) {
+    const v = reach.v;
+    reach.t += dt;
+    for (let i = 0; i < 3; i++) v[i] += w[i] * dt;
+    if (Math.hypot(v[0], v[1], v[2]) > REACH.maxSpeed) {
+      v[0] = v[1] = v[2] = 0;
+      reach.swung = true; // (counted no further, until it next comes to rest)
+      return;
+    }
+    for (let i = 0; i < 3; i++) reach.p[i] += v[i] * dt;
+  }
   function trackReach(l, dt) {
     if (!curQ) return;
     reach.on = true;
     const v = reach.v;
     const b = reach.bias;
     if (rotSpeed > REACH.swing) {
+      // (a swing from rest is a movement of its own: the one before it, that ended at rest, still counts)
+      if (!reach.moving) {
+        reach.moving = true;
+        reach.seg++;
+        reach.t = 0;
+      }
       v[0] = v[1] = v[2] = 0;
       reach.still = 0;
       reach.swung = true;
+      reach.hist.length = 0;
       return;
     }
     const ax = l[0] - b[0], ay = l[1] - b[1], az = l[2] - b[2];
-    const quiet = Math.hypot(ax, ay, az) < REACH.still && rotSpeed < REACH.stillRot;
+    const w = rotateVec(curQ, ax, ay, az);
+    const lp = reach.lp;
+    const k = 1 - Math.exp(-dt / REACH.smooth);
+    for (let i = 0; i < 3; i++) lp[i] += (w[i] - lp[i]) * k;
+    const acc = Math.hypot(lp[0], lp[1], lp[2]);
+    const speed = Math.hypot(v[0], v[1], v[2]);
+    const calm = reach.moving && reach.t > REACH.long ? REACH.stillLong : Math.max(REACH.stillMin, REACH.still - REACH.stillDrop * speed);
+    const quiet = acc < calm && rotSpeed < REACH.stillRot;
     reach.still = quiet ? reach.still + dt : 0;
-    // at rest it reads what "no acceleration" is on this phone: take that off from now on
-    if (quiet) for (let i = 0; i < 3; i++) b[i] = Math.max(-0.4, Math.min(0.4, b[i] + (l[i] - b[i]) * 0.02));
-    if (reach.still >= REACH.stillTime + REACH.stillPerSpeed * Math.hypot(v[0], v[1], v[2])) {
+    if (reach.still >= Math.min(REACH.stillMax, REACH.stillTime + REACH.stillPerSpeed * speed)) {
+      // Stopped. The speed the count still has grew, a little at a time, over the movement: on average
+      // it was out by half that all along, so that much distance comes off too. (It takes a long calm
+      // moment to call it a stop when the count says the phone is going fast: then it really stopped.)
+      if (reach.moving && !reach.swung) {
+        if (speed > REACH.junk) reach.junkSeg = reach.seg;
+        else for (let i = 0; i < 3; i++) reach.p[i] -= (v[i] * reach.t) / 2;
+      }
       v[0] = v[1] = v[2] = 0;
       reach.moving = false;
       reach.swung = false;
+      // The last moments at rest, to look back over when it starts moving. At rest it reads what "no
+      // acceleration" is on this phone, to take off from then on, but only from moments that turned out
+      // to be at rest: the start of a gentle move is quiet too.
+      const h = reach.hist;
+      h.push([w[0], w[1], w[2], dt, acc, l[0], l[1], l[2]]);
+      if (h.length > 30) {
+        const r = h.shift();
+        for (let i = 0; i < 3; i++) b[i] = Math.max(-0.4, Math.min(0.4, b[i] + (r[5 + i] - b[i]) * REACH.biasRate));
+      }
       return;
     }
     if (reach.swung) return; // a swing ended and the phone hasn't stopped since: its speed isn't known
     if (!reach.moving) {
       reach.moving = true;
       reach.seg++;
+      reach.t = 0;
+      // it began a moment ago, where the acceleration rose: add that part up too
+      const h = reach.hist;
+      let i = h.length;
+      while (i > 0 && h[i - 1][4] > REACH.start) i--;
+      for (let j = i; j < h.length && !reach.swung; j++) addUp(h[j], h[j][3]);
+      h.length = 0;
     }
-    if (reach.stepSeg === reach.seg) return; // this movement was a step: your feet, not your arm
-    const w = rotateVec(curQ, ax, ay, az);
-    const fade = Math.exp(-dt / REACH.fade);
-    for (let i = 0; i < 3; i++) {
-      v[i] = Math.max(-REACH.maxSpeed, Math.min(REACH.maxSpeed, (v[i] + w[i] * dt) * fade));
-      reach.p[i] += v[i] * dt;
-    }
+    // (a movement the phone took for a step is still added up: the monitor decides whether it was your
+    // feet or your arm, from whether it stayed level and how far your arm could have taken the phone)
+    if (!reach.swung) addUp(w, dt);
   }
 
   // ---------- steps: walk toward the screen to move up the court
@@ -518,7 +597,10 @@
   const STEP = {
     gate: 150, // deg/s: turning faster than this is a swing
     block: 400, // ms after a swing before a step can start
-    turn: 75, // deg: the paddle turning more than this in all while it travels is the arm, not your feet
+    // deg: the paddle turning more than this in all while it travels is the arm, not your feet (pulling
+    // it in to your chest tips it up a lot; a step, paddle held ready, hardly turns it). The monitor
+    // tells the rest apart: see judgeStep in game.js.
+    turn: 40,
     still: 0.5, // m/s^2: the phone is still below this...
     stillRot: 40, // ...turning slower than this (deg/s)...
     stillTime: 0.12, // ...for this long (s), once the measured speed is back near zero
@@ -630,10 +712,13 @@
       // a step once counted stays counted
       while (Math.abs(s.sent) < n && (s.sent === 0 || Math.sign(s.sent) === d)) {
         s.sent += d;
-        reach.stepSeg = reach.seg; // it was your feet that moved the phone, not your arm
-        stepBy(d);
-        if (navigator.vibrate) navigator.vibrate(20);
-        $('stepInfo').textContent = `Last step: ${d > 0 ? 'in ▲' : 'back ▼'} · moved ${Math.round(dist * 100)} cm`;
+        // It felt like your feet moved the phone, not your arm. Pulling the phone in to your chest (or
+        // pushing it out) can feel much the same, so the monitor decides (a step stays level; a hand
+        // coming in drops). It answers with where you are, and that's when it buzzes (see 'stance').
+        reach.stepSeg = reach.seg;
+        reach.stepDir = d;
+        send({ t: 'step', d, sg: reach.seg });
+        felt = { d, at: performance.now(), cm: Math.round(dist * 100) };
       }
     }
     if (ended) steps.seg = null;
