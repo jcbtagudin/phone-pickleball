@@ -782,12 +782,131 @@ function placeArm(parts, sh, el, hd) {
 }
 
 // ---------------------------------------------------------------- ball
-const ballMesh = new THREE.Mesh(
-  new THREE.SphereGeometry(BALL_R, 20, 14),
-  litMat({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 })
-);
-ballMesh.castShadow = true;
+// Neon yellow plastic with 40 round holes, as an outdoor ball has them, and no print. The holes are cut
+// out of the shell, and through them you see its inside, a darker yellow. Far off, where a hole is
+// smaller than a pixel, the same holes painted on (the colour map's smaller copies) take over, so they
+// fade out instead of flickering.
+const BALL_HOLE = 6.2 * D2R; // a hole's radius, as an angle from the ball's centre (some 8 mm across)
+const BALL_INSIDE = 0.965; // the inside of the shell, as a share of the radius (some 1.3 mm thick)
+const ballTex = (() => {
+  // rings of holes, evenly spread (none closer than 29 degrees): 1, 6, 8, 10, 8, 6, 1
+  const rings = [[90, 1, 0], [59, 6, 0], [30, 8, 7.5], [0, 10, 0], [-30, 8, 0], [-59, 6, 7.5], [-90, 1, 0]];
+  const holes = [];
+  for (const [lat, n, off] of rings) {
+    for (let i = 0; i < n; i++) {
+      const a = (off + (360 * i) / n) * D2R;
+      const b = lat * D2R;
+      holes.push(new THREE.Vector3(Math.cos(b) * Math.cos(a), Math.sin(b), Math.cos(b) * Math.sin(a)));
+    }
+  }
+  // turned so the map's top and bottom (where a sphere's map pinches) fall in the widest gaps
+  const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(-0.9208, -0.2504, 0.2992).normalize(), new THREE.Vector3(0, 1, 0));
+  for (const h of holes) h.applyQuaternion(turn);
+
+  const W = gfx.cheap ? 256 : 512;
+  const H = W / 2;
+  const make = () => {
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const g = c.getContext('2d');
+    return { c, g, img: g.createImageData(W, H) };
+  };
+  const col = make();
+  const alpha = make();
+  const perTexel = Math.PI / H; // radians, along a meridian
+  const RIM = 1.1 * D2R; // the shell darkens a little this close to a hole's edge
+  for (let y = 0; y < H; y++) {
+    const th = ((y + 0.5) / H) * Math.PI; // from the top, as THREE.SphereGeometry lays out its uv
+    const cy = Math.cos(th);
+    const r = Math.sin(th);
+    for (let x = 0; x < W; x++) {
+      const ph = ((x + 0.5) / W) * Math.PI * 2;
+      const cx = -Math.cos(ph) * r;
+      const cz = Math.sin(ph) * r;
+      let near = -1; // the cosine of the angle to the nearest hole's centre
+      for (const h of holes) near = Math.max(near, h.x * cx + h.y * cy + h.z * cz);
+      const ang = Math.acos(Math.min(1, near));
+      const solid = clamp(0.5 + (ang - BALL_HOLE) / perTexel, 0, 1); // a one-texel ramp across the edge
+      const rim = 1 - 0.14 * clamp(1 - (ang - BALL_HOLE) / RIM, 0, 1);
+      const grain = 1 + srand(-0.025, 0.025);
+      const k = solid * rim * grain;
+      // the shell, and (seen from far off) the darker inside where the holes are
+      const R = 226 * k + 168 * (1 - solid);
+      const G = 255 * k + 188 * (1 - solid);
+      const B = 42 * k + 20 * (1 - solid);
+      const i = (y * W + x) * 4;
+      col.img.data.set([Math.min(255, R), Math.min(255, G), Math.min(255, B), 255], i);
+      const a = Math.round(solid * 255);
+      alpha.img.data.set([a, a, a, 255], i);
+    }
+  }
+  col.g.putImageData(col.img, 0, 0);
+  alpha.g.putImageData(alpha.img, 0, 0);
+  const map = new THREE.CanvasTexture(col.c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  const cut = new THREE.CanvasTexture(alpha.c); // (an alpha map reads its green)
+  cut.anisotropy = 4;
+  return { map, cut };
+})();
+// Neon plastic glows a little (it turns light it doesn't reflect into yellow-green): its own colour,
+// this much, on top of the light it gets. And it is left out of the tone mapping, which washes a bright
+// yellow out toward cream: the screen shows it as vivid as the paint.
+const BALL_EMISSIVE = 0xaaaaaa;
+const ballLook = {
+  shell: litMat({
+    map: ballTex.map,
+    alphaMap: ballTex.cut,
+    alphaTest: 0.5,
+    emissiveMap: ballTex.map,
+    emissive: BALL_EMISSIVE,
+    roughness: 0.75,
+    toneMapped: false,
+  }),
+  // The inside, seen through the holes. The plastic lets light through, so each spot of it is lit as the
+  // outside of that spot is (see makeBall), only less. Diffuse only, as a surface lit from behind has no
+  // shine.
+  inside: new THREE.MeshLambertMaterial({ color: 0xb4c620, emissive: 0x6a7c00, toneMapped: false }),
+};
+// a ball of radius r: the shell, with its inside showing through the holes. The inside casts the shadow
+// (the shell's own would have the holes in it).
+function makeBall(r, shell = ballLook.shell) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 32, 24), shell);
+  // a sphere turned inside out (its faces wound the other way round, so it is seen from within), with
+  // its normals left pointing out
+  const geo = new THREE.SphereGeometry(r * BALL_INSIDE, 20, 14);
+  const idx = geo.index.array;
+  for (let i = 0; i < idx.length; i += 3) [idx[i + 1], idx[i + 2]] = [idx[i + 2], idx[i + 1]];
+  const inside = new THREE.Mesh(geo, ballLook.inside);
+  inside.castShadow = true;
+  m.add(inside);
+  return m;
+}
+const ballMesh = makeBall(BALL_R, ballLook.shell.clone()); // (its own: it glows, see updateGuide)
 scene.add(ballMesh);
+// It turns as it flies, so the holes show it spinning: topspin on a drive, backspin on a soft ball (a
+// dink, a drop). Slower than a real one spins: turning more than half the gap between two holes from one
+// frame to the next, it would seem to turn backwards.
+const BALL_SPIN_MAX = 7; // rad/s
+const ballSpin = new THREE.Vector3();
+const _spinTo = new THREE.Vector3();
+const _spinQ = new THREE.Quaternion();
+function spinBall(dt) {
+  if (ball.state === 'live' || ball.state === 'dead') {
+    const h = Math.hypot(ball.vx, ball.vz);
+    const rolling = ball.y < BALL_R + 0.01 && Math.abs(ball.vy) < 0.3;
+    const rate = Math.min(BALL_SPIN_MAX, rolling ? h / BALL_R : h * 0.45) * (h < 8 && !rolling ? -1 : 1);
+    // about the level line across its path (up x velocity: the way a ball rolling along turns)
+    if (h > 0.05) _spinTo.set(ball.vz, 0, -ball.vx).multiplyScalar(rate / h);
+    else _spinTo.set(0, 0, 0);
+  } else _spinTo.set(0, 0.6, 0); // held for a serve: it turns slowly in the hand
+  ballSpin.lerp(_spinTo, 1 - Math.exp(-dt / 0.06));
+  const w = ballSpin.length();
+  if (w < 1e-3) return;
+  _spinQ.setFromAxisAngle(_spinTo.copy(ballSpin).divideScalar(w), w * dt);
+  ballMesh.quaternion.premultiply(_spinQ).normalize();
+}
 
 const TRAIL_N = 14;
 const trailGeo = new THREE.BufferGeometry();
@@ -862,7 +981,10 @@ function leanMaterial(m) {
     n = new THREE.MeshLambertMaterial({
       color: m.color,
       map: m.map,
+      alphaMap: m.alphaMap,
+      emissiveMap: m.emissiveMap,
       emissive: m.emissive,
+      toneMapped: m.toneMapped,
       transparent: m.transparent,
       opacity: m.opacity,
       side: m.side,
@@ -2684,14 +2806,16 @@ const machine = (() => {
   const teal = litMat({ color: 0x1f7f86, roughness: 0.55 });
   const dark = litMat({ color: 0x1d232b, roughness: 0.7 });
   const trim = litMat({ color: 0xff7a1a, roughness: 0.5, side: THREE.DoubleSide });
-  const yellow = litMat({ color: 0xe4ff3a, emissive: 0x3a4a00, roughness: 0.5 });
   mesh(new THREE.BoxGeometry(0.62, 0.08, 0.68), dark, 0, 0.24, 0);
   mesh(new THREE.BoxGeometry(0.56, 0.5, 0.6), teal, 0, 0.53, 0);
   for (const x of [-0.34, 0.34]) mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.07, 18), dark, x, 0.14, -0.14).rotation.z = Math.PI / 2;
   mesh(new THREE.SphereGeometry(0.06, 10, 8), dark, 0, 0.06, 0.26);
   mesh(new THREE.CylinderGeometry(0.32, 0.2, 0.3, 18, 1, true), trim, 0, 0.93, -0.04);
   for (const [x, y, z] of [[-0.12, 0.98, -0.1], [0.1, 0.99, -0.12], [0, 0.97, 0.08], [0.13, 1.03, 0.04], [-0.1, 1.04, 0.02]]) {
-    mesh(new THREE.SphereGeometry(BALL_R * 1.5, 10, 8), yellow, x, y, z);
+    const b = makeBall(BALL_R * 1.5);
+    b.position.set(x, y, z);
+    b.rotation.set(x * 40, y * 40, z * 40); // (each turned its own way)
+    group.add(b);
   }
   // the head turns and tilts to aim; the barrel points along its +Z (toward you)
   const head = new THREE.Group();
@@ -3264,7 +3388,7 @@ function servePoint(actor, rig, table, mirror) {
 }
 
 const trailPts = [];
-function updateBallVisuals() {
+function updateBallVisuals(dt) {
   if (ball.state === 'held') {
     const sp = match.server === 'P' ? servePoint(player, rigP, tableP, false) : servePoint(cpu, rigA, tableA, true);
     ball.x = sp.x;
@@ -3278,6 +3402,7 @@ function updateBallVisuals() {
   // true size up close, a bit larger far away so it stays readable on a TV
   const camDist = camera.position.distanceTo(ballMesh.position);
   ballMesh.scale.setScalar(clamp(1 + ((camDist - 2) / 8) * 0.9, 1, 1.9));
+  spinBall(dt);
 
   trailPts.unshift(ballMesh.position.x, ballMesh.position.y, ballMesh.position.z);
   trailPts.length = TRAIL_N * 3;
@@ -3344,7 +3469,7 @@ function updateGuide() {
 
   // the ball glows while it is close enough to hit
   const glow = guide.on && incoming && ball.z > -0.05 && paddleNow.distanceTo(_cue.set(ball.x, ball.y, ball.z)) <= zone.r;
-  ballMesh.material.emissive.setHex(glow ? 0x8cff1a : 0x3a4a00);
+  ballMesh.material.emissive.setHex(glow ? 0x8cff1a : BALL_EMISSIVE);
 
   guideStem.visible = guideFoot.visible = !!target;
   if (!target) {
@@ -4680,7 +4805,7 @@ function frame(now) {
   } else if (train.on) drawMachine(dt);
   else drawCpu(dt);
   ballFix.multiplyScalar(Math.exp(-dt * 10));
-  updateBallVisuals();
+  updateBallVisuals(dt);
   updateCamera(dt);
 
   // Capped (a TV holds 30 far more steadily than it wobbles around 45): only the drawing waits. The
