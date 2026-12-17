@@ -93,6 +93,13 @@ const HIT_ZONES = [
 const ZONE_KEY = 'pb-hitzone';
 let zone = HIT_ZONES.find((z) => z.id === localStorage.getItem(ZONE_KEY)) || HIT_ZONES[1];
 const SWING_MIN = 2.5; // m/s of paddle-head speed that counts as a swing (a gentle push for a dink is enough)
+// How far out your arm is, measured by the phone (see reachIn): the travel calibration can't make a pull
+// in count for much less, or much more, than the arm model's own way in and out...
+const REACH_SCALE_MIN = 0.4;
+const REACH_SCALE_MAX = 1.6;
+// ...and what a move goes past an end (arm straight, or pulled all the way in) is kept for at most this
+// much of the way: a pull in right after a big push out still brings the paddle in.
+const REACH_OVER_MAX = 0.15;
 const SWING_WINDOW = 0.15; // s: a swing that ends just before the ball arrives still counts
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -1217,24 +1224,36 @@ const ctrl = {
   // how far out your arm is, 0 (phone pulled in to your chest) .. 1 (arm straight), from the distance
   // the phone travels in and out (see reachIn)
   reach: 0.85,
+  swingStraight: 0, // 0 .. 1: a swing straightening the arm past `reach`, for as long as it lasts
   reachLive: false, // the phone reports the distance it travels (one with an accelerometer)
   reachP: null, // its last report (metres, its own room's axes)
   reachSeg: null, // the movement it is measuring (it starts a new one each time it comes to rest)...
   reachSegK: 0.85, // ...the reach when that one began...
   reachVoid: false, // ...and whether it turned out to be a step (the body moved, not the arm)
-  reachScale: Number(localStorage.getItem('pb-reach-scale')) || 0.85, // measured travel / the arm model's (calibrated)
+  reachScale: clamp(Number(localStorage.getItem('pb-reach-scale')) || 0.85, REACH_SCALE_MIN, REACH_SCALE_MAX), // measured travel / the arm model's (calibrated)
   reachCal: null, // measuring it: pull in, push out
   reachOver: 0, // how far a move went past an end of the way in and out, kept for a moment (see reachIn)
   handK: null, // the reach the arm is drawn with this frame (null: guessed from the paddle)
   // Where your hand really is (see trackHand): how far from the arm model's place, from what the phone
   // measured it travelled. In a swing, and until the phone next comes to rest after one, the phone
-  // can't measure, and the hand is the model's.
+  // can't measure, and the hand is the model's; as the swing relaxes, it goes back to where you held it
+  // before (restOff).
   handOff: new THREE.Vector3(), // body frame, metres
   handFree: false, // the hand follows the phone's measured travel (between swings)
+  restOff: new THREE.Vector3(),
   swingSeg: null, // the phone's movement a swing was in: nothing it measures in that one counts
   travel: new THREE.Vector3(), // measured travel across the way in and out, since the last frame...
-  travelN: 0, // ...in this many readings...
-  segTravel: new THREE.Vector3(), // ...and since this movement began (a step gives it back)
+  travelN: 0, // ...in this many readings
+  // This movement of the phone (rest to rest): where the hand was when it began (a step or a swing puts
+  // it back), where the phone was (its count, in its own room, z up: a step comes back to the same
+  // height), and how much of the travel it measured the hand couldn't follow, being already as far out
+  // (or in) as an arm goes (body frame). See judgeStep.
+  segOff: new THREE.Vector3(),
+  segP: new THREE.Vector3(),
+  segLost: new THREE.Vector3(),
+  reachTs: 0, // the phone's clock at its last report (ms)...
+  reachSpeed: 0, // ...and how fast its count is going (m/s, smoothed)
+  stepAsk: null, // a step the phone felt in it: { sg, d, n (step messages to take), ok }
   dirPrev: null, // the paddle's direction last frame
 };
 const heightArm = (h) => 0.44 * h - 0.07; // shoulder-to-grip is roughly 44% of height minus the hand
@@ -1302,7 +1321,12 @@ const PHONE_FOLLOW = 150; // 1/s: how fast the paddle closes on the phone's late
 const PREDICT_MAX = 0.08; // s: the most the paddle is carried ahead of the phone's last reading...
 const PREDICT_TURN = 0.9; // rad: ...and at most this far round (~50 deg)
 const SENSOR_LAG = 0.01; // s: the phone's own sensors, before a reading is even sent
-const REACH_SWING = 160; // deg/s: a swing straightens the arm (mid-swing the phone can't measure how far it goes)
+// deg/s: turning faster than this is a swing (as the phone has it). It straightens the arm while it lasts
+// (mid-swing the phone can't measure how far it goes), and the arm comes back to where you held it after.
+// Slower than this is your hand moving the phone, and the phone measures it: pulling it in to your chest
+// quickly tips it up at 300-450 deg/s, and a dink's push is measured as it goes.
+const REACH_SWING = 500;
+const SWING_STRAIGHT = 300; // deg/s past REACH_SWING: the arm is straight
 const _rawDir = new THREE.Vector3();
 const _qa = new THREE.Quaternion();
 const _qp = new THREE.Quaternion();
@@ -1324,13 +1348,10 @@ function updateControl(dt) {
     }
     // the paddle turns exactly as the phone does: only enough smoothing to hide a late or lost reading
     ctrl.qSmooth.slerp(target, 1 - Math.exp(-dt * PHONE_FOLLOW));
-    if (ctrl.reachLive) {
-      const degs = ctrl.gyroSpeed / D2R;
-      if (degs > REACH_SWING) {
-        ctrl.reach += (1 - ctrl.reach) * (1 - Math.exp(-dt * clamp((degs - REACH_SWING) / 40, 0, 14)));
-        ctrl.reachOver = 0;
-      }
-    }
+    // A swing straightens the arm (quickly), and it relaxes back after: the measured reach (where you
+    // hold it between swings) is left as it was, so the arm doesn't stay straight once you've swung.
+    const straight = clamp((ctrl.gyroSpeed / D2R - REACH_SWING) / SWING_STRAIGHT, 0, 1);
+    ctrl.swingStraight += (straight - ctrl.swingStraight) * (1 - Math.exp(-dt * (straight > ctrl.swingStraight ? 18 : 5)));
     _rawDir.copy(AXIS_Y).applyQuaternion(ctrl.qSmooth);
     const yaw = Math.atan2(_rawDir.x, -_rawDir.z);
     const pitch = Math.asin(clamp(_rawDir.y, -1, 1));
@@ -1405,12 +1426,18 @@ function resetPhoneTrack() {
   ctrl.omega.set(0, 0, 0);
   ctrl.spinAcc = 0;
   ctrl.reachOver = 0;
+  ctrl.swingStraight = 0;
   ctrl.handOff.set(0, 0, 0);
   ctrl.handFree = false;
+  ctrl.restOff.set(0, 0, 0);
+  ctrl.reachTs = 0;
+  ctrl.reachSpeed = 0;
   ctrl.swingSeg = null;
   ctrl.travel.set(0, 0, 0);
   ctrl.travelN = 0;
-  ctrl.segTravel.set(0, 0, 0);
+  ctrl.segOff.set(0, 0, 0);
+  ctrl.segLost.set(0, 0, 0);
+  ctrl.stepAsk = null;
   ctrl.dirPrev = null;
 }
 
@@ -1424,6 +1451,8 @@ const _rp = new THREE.Vector3();
 const _rd = new THREE.Vector3();
 const _rT = new THREE.Vector3();
 const _rE = new THREE.Vector3();
+const _rDir = new THREE.Vector3();
+const _rQ = new THREE.Quaternion();
 function reachIn(m) {
   const p = m.p;
   if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) return;
@@ -1434,41 +1463,62 @@ function reachIn(m) {
     ctrl.reachSeg = m.sg;
     ctrl.reachSegK = ctrl.reach;
     ctrl.reachVoid = false;
+    ctrl.segP.copy(_rp);
     return;
   }
   _rd.subVectors(_rp, ctrl.reachP);
-  ctrl.reachP.copy(_rp);
+  const ts = Number.isFinite(m.ts) ? m.ts : performance.now();
+  const dts = (ts - ctrl.reachTs) / 1000;
+  ctrl.reachTs = ts;
+  if (dts > 0.002 && dts < 0.2) ctrl.reachSpeed += (_rd.length() / dts - ctrl.reachSpeed) * 0.3;
   if (m.sg !== ctrl.reachSeg) {
     ctrl.reachSeg = m.sg;
     ctrl.reachSegK = ctrl.reach;
     ctrl.reachVoid = false;
-    ctrl.segTravel.set(0, 0, 0);
+    ctrl.segOff.copy(ctrl.handOff);
+    ctrl.segP.copy(ctrl.reachP);
+    ctrl.segLost.set(0, 0, 0);
     ctrl.handFree = true; // a new movement, from rest: the phone measures all of it
   }
+  ctrl.reachP.copy(_rp);
   // A swing: the phone turns too fast to add up its travel, and as it slows it would start again from
   // standing still while it is still moving, so the slowing down would read as a move back the other
   // way. Nothing more in this movement counts (a newer phone page stops adding up itself): the next
-  // one starts from rest, its speed known.
-  if (num(m.w) > REACH_SWING) {
+  // one starts from rest, its speed known. The phone says so too (`sw`, also for a knock), and then
+  // what it had counted in this movement before the swing goes as well: a backswing goes round the
+  // shoulder, and some of that would read as in or out. The arm and hand go back to how they were
+  // before the movement (a swing straightens the arm while it lasts, see updateControl): most swings
+  // end back where they began.
+  if (num(m.w) > REACH_SWING || m.sw) {
+    if (m.sw) {
+      ctrl.reach = ctrl.reachSegK;
+      ctrl.reachOver = 0;
+      ctrl.restOff.copy(ctrl.segOff);
+    } else if (ctrl.swingSeg !== m.sg) ctrl.restOff.set(0, 0, 0);
     ctrl.swingSeg = m.sg;
     ctrl.handFree = false;
   }
-  // that movement was a step with the phone in hand (the phone says so once it's sure): the body
-  // moved, not the arm. The arm goes back to how far out it was before it.
+  // That movement felt like a step to the phone (the phone says which way, `sd`). Pulling it in to your
+  // chest or pushing it out feels much the same, so it is judged from how far the hand could follow
+  // (judgeStep), and the movement counts as your arm's until then. (An older phone page doesn't say
+  // which way: then the phone's word goes, as it used to.)
   if (m.sx != null && m.sx === m.sg) {
-    if (!ctrl.reachVoid) {
+    if (Number.isFinite(m.sd)) feltStep(m.sg, Math.sign(m.sd), 0);
+    else if (!ctrl.reachVoid) {
       ctrl.reach = ctrl.reachSegK;
       ctrl.reachOver = 0;
-      ctrl.handOff.sub(ctrl.segTravel);
-      ctrl.segTravel.set(0, 0, 0);
+      ctrl.handOff.copy(ctrl.segOff);
+      ctrl.reachVoid = true;
     }
-    ctrl.reachVoid = true;
-    return;
   }
   if (ctrl.reachVoid || m.sg === ctrl.swingSeg || _rd.lengthSq() > 1) return; // (a metre in one reading is a glitch)
   // the phone's room (z up) -> ours (y up), then turned to face the court as the paddle is
   _rd.set(_rd.x, _rd.z, -_rd.y).applyQuaternion(ctrl.yawFix);
-  handEnds(ctrl.dir, rigP, true, 0, _rT, _rE);
+  // The way in and out, for the way the paddle pointed when the phone measured this: on screen it is
+  // a little ahead (see updateControl), and a quick turn (a backswing, a flick) would put part of a
+  // move round the shoulder into in and out.
+  _rDir.copy(AXIS_Y).applyQuaternion(_rQ.copy(ctrl.yawFix).multiply(ctrl.qRaw));
+  handEnds(_rDir, rigP, true, 0, _rT, _rE);
   _rE.sub(_rT);
   const len = Math.max(0.1, _rE.length());
   _rE.normalize(); // the way out, from pulled in to the arm straight
@@ -1483,14 +1533,55 @@ function reachIn(m) {
   const kWas = ctrl.reach;
   const kRaw = ctrl.reach + ctrl.reachOver + ds / (len * ctrl.reachScale);
   ctrl.reach = clamp(kRaw, 0, 1);
-  ctrl.reachOver = kRaw - ctrl.reach;
+  // (only a little: drift piled up past an end would eat the next real pull in or push out)
+  ctrl.reachOver = clamp(kRaw - ctrl.reach, -REACH_OVER_MAX, REACH_OVER_MAX);
   // The rest of it, across that way (sideways, up and down), and what the reach couldn't take at an
   // end: the hand goes there too (see trackHand). With the arm straight out, a move to the side leans
   // a little along that way (it starts at the chest): all of the move still shows.
   _rd.addScaledVector(_rE, -(ctrl.reach - kWas) * len * ctrl.reachScale);
   ctrl.travel.add(_rd);
   ctrl.travelN++;
-  ctrl.segTravel.add(_rd);
+}
+
+// Steps. The phone feels a step as the phone travelling 30 cm or more forward or back with the bump of a
+// foot landing in it, but pulling it in to your chest or pushing it out to the screen can feel much the
+// same. A step leaves the phone as high as it was (your head bobs, and comes back), while your hand
+// drops coming in to your chest and rises going out: a felt step that is level as the phone comes to a
+// stop is your feet. And your arm can only take the phone so far: a felt step counts too once the
+// phone has gone further than the hand could follow (as far out as an arm goes, or in to the chest),
+// by STEP_PAST_ARM more. Until then, and if neither, the movement is your arm's.
+const STEP_LEVEL = 0.05; // m (at 1.75 m tall): a step goes up or down less than this...
+const STEP_SETTLED = 0.2; // m/s: ...when the phone first slows to this (later, its count drifts)
+const STEP_PAST_ARM = 0.1; // m (at 1.75 m tall)
+// sg: the phone's movement it was felt in, d: +1 toward the screen, -1 back, n: step messages for it
+// (none, when the paddle stream said so first)
+function feltStep(sg, d, n) {
+  const a = ctrl.stepAsk;
+  if (a && a.sg === sg) {
+    if (a.ok) for (let i = 0; i < n; i++) stepCourt(a.d);
+    else a.n += n;
+    return;
+  }
+  ctrl.stepAsk = { sg, d, n, ok: false, level: null };
+}
+function judgeStep() {
+  const a = ctrl.stepAsk;
+  if (!a || a.ok) return;
+  // that movement is over (or the arm isn't measured any more), and the hand followed it all: your arm
+  if (a.sg !== ctrl.reachSeg || ctrl.handK == null) {
+    ctrl.stepAsk = null;
+    return;
+  }
+  if (a.level == null && ctrl.reachP && ctrl.reachSpeed < STEP_SETTLED) a.level = Math.abs(ctrl.reachP.z - ctrl.segP.z) < STEP_LEVEL * rigP.s;
+  if (!a.level && -a.d * ctrl.segLost.z < STEP_PAST_ARM * rigP.s) return; // (body frame: -z is toward the screen)
+  // your feet: the arm goes back to how it was before the movement, and the rest of it doesn't count
+  a.ok = true;
+  ctrl.reach = ctrl.reachSegK;
+  ctrl.reachOver = 0;
+  ctrl.handOff.copy(ctrl.segOff);
+  ctrl.reachVoid = true;
+  for (let i = 0; i < a.n; i++) stepCourt(a.d);
+  a.n = 0;
 }
 
 // Where your hand is. The arm model (armPose) puts it where an arm holds a paddle pointing the way the
@@ -1510,6 +1601,7 @@ const _handA = { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: 
 const _handB = { elbow: new THREE.Vector3(), hand: new THREE.Vector3(), paddle: new THREE.Vector3(), rho: 0 };
 const _handT = new THREE.Vector3();
 const _handE = new THREE.Vector3();
+const _handLost = new THREE.Vector3();
 const REACH_OVER_TIME = 3; // s: what went past an end of the way in and out is let go in about this long
 function trackHand(dt, k) {
   const off = ctrl.handOff;
@@ -1523,9 +1615,13 @@ function trackHand(dt, k) {
       off.add(_handA.hand).sub(_handB.hand);
     }
     off.add(ctrl.travel).multiplyScalar(Math.exp(-ctrl.travel.length() / HAND_BACK));
-  } else if (!ctrl.handFree) off.multiplyScalar(Math.exp(-dt / HAND_TO_MODEL));
+  } else if (!ctrl.handFree) {
+    // the model's place while a swing straightens the arm, and back to where you held it as it relaxes
+    off.lerp(_handT.copy(ctrl.restOff).multiplyScalar(1 - ctrl.swingStraight), 1 - Math.exp(-dt / HAND_TO_MODEL));
+  }
   ctrl.travel.set(0, 0, 0);
   ctrl.travelN = 0;
+  _handLost.copy(off);
   const max = HAND_STRAY * rigP.s;
   if (off.lengthSq() > max * max) off.setLength(max);
   // A hand can't be further from the shoulder than the arm is long, or inside the chest: what the count
@@ -1539,6 +1635,9 @@ function trackHand(dt, k) {
     keepOutOfTorso(_handE, rigP);
     off.subVectors(_handE, _handT);
   }
+  // what was let go there, this movement: the phone went further than a hand can (see judgeStep)
+  if (ctrl.handFree) ctrl.segLost.add(_handLost.sub(off));
+  judgeStep();
   if (!ctrl.dirPrev) ctrl.dirPrev = new THREE.Vector3();
   ctrl.dirPrev.copy(ctrl.dir);
 }
@@ -1596,7 +1695,7 @@ function finishReachCal() {
   if (!c) return;
   ctrl.reachCal = null;
   const travel = median(c.moves);
-  ctrl.reachScale = clamp(travel / Math.max(0.1, c.len), 0.25, 3);
+  ctrl.reachScale = clamp(travel / Math.max(0.1, c.len), REACH_SCALE_MIN, REACH_SCALE_MAX);
   localStorage.setItem('pb-reach-scale', ctrl.reachScale.toFixed(3));
   ctrl.reach = clamp((c.s - c.lo) / Math.max(0.05, c.hi - c.lo), 0, 1); // where you are now, between in and out
   ctrl.reachOver = 0;
@@ -3066,7 +3165,7 @@ function updatePlayer(dt) {
   // plan expects (further on a fast swing). A phone without one: guessed from where it points, raised
   // overhead when tipped back past vertical (`lift`).
   let k = null;
-  if (ctrl.source === 'phone' && ctrl.reachLive) k = ctrl.reach;
+  if (ctrl.source === 'phone' && ctrl.reachLive) k = ctrl.reach + (1 - ctrl.reach) * ctrl.swingStraight;
   else if (ctrl.source === 'mouse') k = PLAN_EXTEND + (1 - PLAN_EXTEND) * ctrl.extend;
   ctrl.handK = k;
   trackHand(dt, ctrl.source === 'phone' && ctrl.reachLive ? k : null); // and where the hand really is
@@ -3921,8 +4020,10 @@ function onMessage(m) {
     case 'mode': // Training switched on or off on the phone
       setTraining(!!m.train);
       break;
-    case 'step': // a step the phone felt (d: +1 toward the screen, -1 back), or its buttons
+    case 'step': // a step: swiped (d: +1 toward the screen, -1 back), tapped (to), or felt (d, and sg)
       if (Number.isInteger(m.to)) stepCourt(0, m.to);
+      // felt by the phone: it may have been your arm (see judgeStep), which says when it knows
+      else if (Number.isFinite(m.sg) && ctrl.reachLive && ctrl.handK != null) feltStep(m.sg, Math.sign(num(m.d)), 1);
       else stepCourt(num(m.d));
       break;
     case 'ping':
