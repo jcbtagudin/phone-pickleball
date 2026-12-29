@@ -68,9 +68,9 @@ let assist = ASSIST[2];
 // one, a step back moves you back. Each point starts at the baseline. Up the court you take the ball
 // out of the air (a volley), and a ball above your head is a smash.
 const STANCES = [
-  { name: 'Baseline', z: 5.6 },
-  { name: 'Mid-court', z: 4.1 },
-  { name: 'Net', z: KITCHEN + 0.45 }, // just behind the kitchen line, where volleys are allowed
+  { name: 'Baseline', to: 'the baseline', z: 5.6 },
+  { name: 'Mid-court', to: 'mid-court', z: 4.1 },
+  { name: 'Net', to: 'the net', z: KITCHEN + 0.45 }, // just behind the kitchen line, where volleys are allowed
 ];
 const VOLLEY_MIN = 0.45; // m: a ball lower than this (below the knees) is left to bounce
 // A smash: a hard swing (SMASH_POWER, 0..1) at a ball above your head, or at shoulder height up at the net.
@@ -126,14 +126,13 @@ function dirFromYawPitch(yaw, pitch, out = new THREE.Vector3()) {
 // ---------------------------------------------------------------- graphics quality
 // A smart TV puts a phone-class GPU behind a 4K screen, so everything here that costs per pixel has
 // to give: drawing every device pixel, multisampling, soft shadow maps, the physically based
-// materials, and the blurred HUD panels (the browser re-filters what is behind those every frame,
-// over a canvas that never stops changing). Three tiers, chosen from what the browser says it is
-// running on, then eased down by what the frames actually cost — detection can be wrong, a slow
+// materials. (The page over the court has nothing blurred or see-through for the same reason: the browser
+// would work it out again every frame.) Three tiers, chosen from what the browser says it is running on, then eased down by what the frames actually cost — detection can be wrong, a slow
 // frame cannot. Override with ?gfx=low|medium|high, Q on the monitor, or Graphics on the phone.
 //   maxPixels   - the most pixels drawn per frame; the screen scales that up to fill itself
 //   shadow      - shadow map size, 0 for none (soft discs stand in: see blobs)
 //   shadowEvery - render the shadow map every Nth frame (it is a second pass over the scene)
-//   cheap       - Lambert instead of the physically based material, and no blur in the HUD
+//   cheap       - Lambert instead of the physically based material
 //   fpsCap      - frames per second to aim for, 0 for as many as the screen offers
 const GFX_TIERS = [
   { id: 'low', name: 'Low', maxPixels: 0.95e6, dprCap: 1, aa: false, shadow: 0, shadowEvery: 1, cheap: true, trees: 40, fpsCap: 30 },
@@ -184,7 +183,7 @@ const asked = (new URLSearchParams(location.search).get('gfx') || '').toLowerCas
 const byId = (id) => GFX_TIERS.find((t) => t.id === id);
 let gfx = byId(asked) || byId(localStorage.getItem(GFX_KEY)) || byId(guessGfx()) || GFX_TIERS[2];
 let gfxStep = 0;
-let gfxNote = ''; // the resolution actually drawn, for the Graphics row in #status
+let gfxNote = ''; // the resolution actually drawn, for the settings panel
 
 // The physically based material is the expensive shader. Lambert is a fraction of it and, on
 // surfaces this rough seen from this far, all but indistinguishable. Built this way from the start
@@ -525,19 +524,24 @@ function setVenue(id, say = true) {
   if (!VENUE_IDS.includes(id)) return;
   venue.id = id;
   localStorage.setItem(VENUE_KEY, id);
+  document.body.dataset.venue = id; // (the shade behind the words is the colour of the place)
   applyVenue();
-  for (const b of document.querySelectorAll('#venueSeg button')) b.classList.toggle('sel', b.dataset.venue === id);
-  if (say && phase === 'play') banner(VENUE_NAMES[id], id === 'indoor' ? 'A tournament hall' : 'The park court', 1000);
+  syncOptions();
+  if (say) echo(VENUE_NAMES[id]);
   send({ t: 'venue-state', venue: id });
 }
 
-// what the scoreboard shows: the match, or in training the balls in, of those fired (as the phone's card)
+// what the scoreboard shows: the match, or in training the balls in, of those fired (as the phone's card).
+// Before either: who is coming to the net (see "across the net").
 function updateBoard() {
   const b = venue.board;
   if (!b) return;
-  const s = train.on
+  const who = phase === 'play' ? null : stageWho();
+  const s = who
+    ? { you: 0, them: 0, themName: { cpu: 'CPU', friend: vsPeer() ? net.peerName : 'FRIEND', train: 'BALLS' }[who], server: null, msg: who === 'train' ? 'WARM-UP' : `FIRST TO ${WIN_SCORE}` }
+    : train.on
     ? { you: train.inCount, them: train.balls, themName: 'BALLS', server: null, msg: venue.msg }
-    : { you: match.you, them: match.cpu, themName: oppName().toUpperCase(), server: match.over ? null : match.server, msg: venue.msg };
+    : { you: match.you, them: match.cpu, themName: (screenNow === 'result' && result && result.who === 'friend' ? result.name : oppName()).toUpperCase(), server: match.over ? null : match.server, msg: venue.msg };
   const key = JSON.stringify(s);
   if (key === venue.shown) return;
   venue.shown = key;
@@ -555,7 +559,7 @@ let boardShown = false;
 let boardFlipAt = 0;
 function watchBoard(now) {
   const b = venue.board;
-  let on = !!(b && b.corners && b.group.visible && phase === 'play' && !train.on);
+  let on = !!(b && b.corners && b.group.visible && screenNow === 'play' && !train.on);
   if (on) {
     let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
     for (const c of b.corners) {
@@ -957,6 +961,7 @@ function makeBlob(r) {
 const ballBlob = makeBlob(0.1);
 const playerBlob = makeBlob(0.33);
 const cpuBlob = makeBlob(0.33);
+const machineBlob = makeBlob(0.5);
 
 function updateBlobs() {
   if (!blobs.visible) return;
@@ -967,8 +972,10 @@ function updateBlobs() {
   ballBlob.scale.setScalar(1 + h * 0.5);
   ballBlob.material.opacity = clamp(1 - h / 7, 0.12, 1);
   playerBlob.position.set(player.pos.x, 0.015, player.pos.z);
-  if (train.on) cpuBlob.position.set(machine.pos.x, 0.015, machine.pos.z);
-  else cpuBlob.position.set(cpu.pos.x, 0.015, cpu.pos.z);
+  cpuBlob.visible = cpu.avatar.group.visible;
+  cpuBlob.position.set(cpu.pos.x, 0.015, cpu.pos.z);
+  machineBlob.visible = machine.group.visible;
+  machineBlob.position.set(machine.pos.x, 0.015, machine.pos.z);
 }
 
 // ---------------------------------------------------------------- applying the quality
@@ -1046,7 +1053,7 @@ function applyGfx(first) {
   frameMin = cap ? 1000 / cap - 1.5 : 0;
   paceBudget = (cap ? 1000 / cap : 1000 / 60) * 1.45;
   document.documentElement.dataset.gfx = gfx.id;
-  document.documentElement.classList.toggle('lean', gfx.cheap || !shadows); // the HUD drops its blur
+  document.documentElement.classList.toggle('lean', gfx.cheap || !shadows); // (the page goes without its shadows)
   if (first) pace.until = performance.now() + 3000; // let the shaders compile before judging anything
 }
 
@@ -1091,7 +1098,8 @@ function setGfx(t) {
   localStorage.setItem(GFX_KEY, t.id);
   applyMaterials();
   applyGfx();
-  banner(`Graphics: ${t.name}`, t.id === 'low' ? 'Fewer pixels, no shadows — for a TV' : `${gfxNote}`, 1300);
+  syncOptions();
+  echo(`Graphics: ${t.name}`, t.id === 'low' ? 'Fewer pixels and no shadows, for a TV' : '');
   send({ t: 'gfx-state', gfx: t.id });
 }
 applyGfx(true);
@@ -1332,6 +1340,7 @@ const ctrl = {
   swingSpeed: 0, // m/s, paddle head
   swingPeak: 0,
   swingAt: -Infinity, // clock time of the last swing (a swing counts for SWING_WINDOW after it)
+  settle: -Infinity, // clock time until which nothing is a swing: the mouse has just become the paddle
   vel: new THREE.Vector3(), // paddle velocity relative to the body (smoothed)
   extend: 0.2, // 0 relaxed .. 1 arm straightened by a fast swing
   sweeping: false,
@@ -1427,6 +1436,7 @@ function basisQuat(dir, normalHint, out) {
 
 const mouse = { x: 0.35, y: 0.3 };
 window.addEventListener('pointermove', (e) => {
+  if (e.target instanceof Element && e.target.closest('.hudBtn, .side-panel')) return; // (on its way to a button: not a swing)
   mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
   mouse.y = (e.clientY / window.innerHeight) * 2 - 1;
 });
@@ -1823,16 +1833,16 @@ function finishReachCal() {
   ctrl.reachOver = 0;
   const cm = Math.round(median(c.cm));
   send({ t: 'reach-done', ok: true, cm });
-  setSetup('Reach measured', `Your hand travels ${cm} cm in and out. Next: tap <b>Start</b> and swing big circles.`, null);
+  setSetup('Got your reach.', `Your hand travels ${cm} cm in and out. Next: tap <b>Start</b> and swing big circles.`, null);
 }
-const REACH_TITLE = 'Pull in, push out';
+const REACH_TITLE = 'Pull in, push out.';
 const REACH_TEXT = 'Arm straight. Pull the phone in to your chest, then push it back out. <b>3 times</b>.';
 
 // --- 360 reach sweep: record how far the player actually rotates, scale the game arm to match
 const YAW_BINS = 8;
 const PITCH_BINS = 4;
 const SWEEP_TARGET = 24; // of 32 cells
-const SWEEP_TITLE = 'Swing big circles';
+const SWEEP_TITLE = 'Swing big circles.';
 const SWEEP_TEXT = 'Arm straight: high, low, side to side.';
 function startSweep() {
   ctrl.sweeping = true;
@@ -2037,6 +2047,8 @@ const ball = { x: 0, y: 1, z: 4, vx: 0, vy: 0, vz: 0, state: 'hidden' }; // hidd
 // smash: the last shot was a smash
 const rally = { lastHitter: null, bounces: 0, hits: 0, smash: false };
 const match = { you: 0, cpu: 0, server: 'P', over: false, overAt: 0 };
+// what the result says about it: when it began (clock), the most shots in a rally, your fastest swing that hit (m/s)
+const stats = { startAt: 0, longest: 0, top: 0 };
 const view = { mode: 'pov' }; // pov | chase
 let phase = 'lobby'; // lobby | setup | play
 let clock = 0;
@@ -2079,6 +2091,7 @@ function cleanName(s) {
 }
 const vsPeer = () => net.state === 'paired';
 const oppName = () => (vsPeer() ? net.peerName : 'CPU');
+const oppSaid = () => (vsPeer() ? net.peerName : 'the computer');
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const rallyId = () => match.you + match.cpu; // points played so far: the same on both desktops
@@ -2295,6 +2308,8 @@ function awardPoint(winner, reason, score = null) {
   else if (winner === 'P') match.you++;
   else match.cpu++;
   match.server = winner;
+  stats.longest = Math.max(stats.longest, rally.hits);
+  const tone = winner === 'P' ? 'you' : 'them'; // the call is in the colour of whoever won the point
   // the crowd (indoors) cheers every point: the longer the rally the louder, a smash louder still
   venue.cheer = clamp(0.35 + rally.hits * 0.05 + (rally.smash ? 0.3 : 0), 0.3, 1);
   venue.msg = matchPoint() || `POINT ${winner === 'P' ? 'YOU' : oppName().toUpperCase()}`;
@@ -2306,13 +2321,14 @@ function awardPoint(winner, reason, score = null) {
     venue.cheer = 1;
     venue.msg = youWon ? 'YOU WIN' : `${oppName().toUpperCase()} WINS`;
     updateScore();
-    banner(youWon ? 'YOU WIN!' : `${esc(oppName().toUpperCase())} WINS`, `${match.you} – ${match.cpu} · press R or swing hard to play again`, 0);
+    banner(reason, '', RESULT_AFTER * 1000, tone); // (the last point, then how it ended)
     sfxWin(youWon);
+    resultSoon();
     sendScore(youWon ? 'You win!' : `${oppName()} wins`, true);
     return;
   }
   updateScore();
-  banner(reason, winner === 'P' ? 'Point: YOU' : `Point: ${esc(oppName())}`, 1500);
+  banner(reason, winner === 'P' ? 'Your point' : `Point to ${oppSaid()}`, 1500, tone);
   sendScore(reason);
   nextServeAt = clock + 1.7;
 }
@@ -2345,7 +2361,7 @@ function setupServe() {
   } else {
     cpu.pos.set(evenScore ? -1.5 : 1.5, 0, -HALF_L - 0.35);
     player.pos.set(evenScore ? 1.5 : -1.5, 0, HALF_L - 0.6);
-    if (vsPeer()) banner(`${esc(net.peerName)} serves`, '', 1300); // they swing when they're ready
+    if (vsPeer()) banner(`${net.peerName} serves`, '', 1300); // they swing when they're ready
     else cpuServeAt = clock + 1.4;
   }
   player.spot.copy(player.pos);
@@ -2353,15 +2369,25 @@ function setupServe() {
   updateScore();
 }
 
+// on to the court, for a match or a warm-up: what covers it goes, and the score comes up
+function onCourt() {
+  phase = 'play';
+  resultAt = Infinity;
+  lastHitSpeed = 0;
+  hide('setup');
+  hide('result');
+  if (ctrl.source !== 'none') hide('lobby'); // no paddle (the phone dropped out): keep showing how to connect
+  show('court');
+  machine.pos.x = 0; // (from wherever it was on the start screen)
+  applyTrainScene(); // the score, and the opponent back at the far end (after a warm-up)
+}
+
 function startMatch() {
   // online, the host serves first
   Object.assign(match, { you: 0, cpu: 0, server: vsPeer() && net.role === 'guest' ? 'A' : 'P', over: false });
   net.pendingCall = null;
-  phase = 'play';
-  hide('setup');
-  if (ctrl.source !== 'none') hide('lobby'); // no paddle (the phone dropped out): keep showing how to connect
-  show('court');
-  applyTrainScene(); // the score, and the opponent back at the far end (after a warm-up)
+  Object.assign(stats, { startAt: clock, longest: 0, top: 0 });
+  onCourt();
   setStance(0);
   if (ctrl.source === 'none') pause.mine = 'gone'; // no paddle (the phone dropped out): it waits for one
   if (pause.mine && vsPeer()) peerSend({ k: 'pause' }); // (said again: theirs may have been over when we paused)
@@ -2398,7 +2424,7 @@ function pauseMine(why) {
 function pauseLine() {
   if (phase !== 'play' || match.over) return null;
   if (pause.mine === 'quiet') return ['Paused', 'Your phone went quiet. Wake it up to carry on.'];
-  if (pause.theirs && !pause.mine) return ['Paused', `Waiting for ${esc(net.peerName)}'s phone`];
+  if (pause.theirs && !pause.mine) return ['Paused', `Waiting for ${net.peerName}’s phone`];
   return null;
 }
 // a banner's time is up (or there's nothing new to say): off, or back to why the match is paused
@@ -2441,7 +2467,7 @@ function goOn() {
     return;
   }
   if (vsPeer() && !net.live) {
-    banner(`Waiting for ${esc(net.peerName)}`, 'Starts when both paddles are ready', 0);
+    banner(`Waiting for ${net.peerName}`, 'It starts when both paddles are ready', 0);
     return;
   }
   if (train.on) {
@@ -2450,7 +2476,7 @@ function goOn() {
   }
   setupServe();
   if (cpuServeAt < Infinity) cpuServeAt = clock + 3;
-  banner('Back on!', match.server === 'P' ? 'Your serve' : `${esc(oppName())} serves`, 1800);
+  banner('Back on!', match.server === 'P' ? 'Your serve' : `${vsPeer() ? net.peerName : 'The computer'} serves`, 1800);
   sendScore('Back on!');
 }
 
@@ -2463,12 +2489,20 @@ function phoneGone() {
   ctrl.reachCal = null;
   ctrl.phonePlaying = false;
   resetPhoneTrack();
+  if (match.over && phase === 'play') return renderResult(); // (how it ended stays up: often it's the phone that's paying for the coffee)
+  if (screenNow === 'menu' && phase === 'lobby') {
+    // picking, or waiting for a friend: you stay there, and the code comes up when it's needed
+    renderLobby();
+    if (net.state !== 'off') lobbyNote('Your phone disconnected. Scan the code again to carry on.');
+    return;
+  }
   pauseMine('gone');
-  if (pause.mine) hide('setup');
+  if (!pause.mine && phase !== 'play') phase = 'lobby';
   // back to the code to scan (with the match link too, if a friend is in it)
   lobbyStep(net.state !== 'off' ? 'friend' : train.on ? 'train' : 'cpu');
-  lobbyNote(pause.mine ? `${train.on ? 'Warm-up' : 'Match'} paused: phone disconnected. Scan again to carry on.` : 'Phone disconnected. Scan again to keep playing.');
+  lobbyNote(pause.mine ? `${train.on ? 'The warm-up is' : 'The match is'} paused. Your phone disconnected: scan the code again to carry on.` : 'Your phone disconnected. Scan the code again to carry on.');
   show('lobby');
+  hide('setup');
 }
 
 function rules(ev) {
@@ -2523,24 +2557,26 @@ function setStance(n) {
 // Taken at any moment of play, between points and before the serve too, and you go there at once,
 // except to serve (from the baseline) or to meet a ball already on its way that has to bounce.
 // The phone shows the move as it sends it; every step gets the spot back, to put the phone right.
+let stepped = false; // you've taken one: no need to say how
 function stepCourt(d, to = null) {
-  if (phase !== 'play') {
+  if (phase !== 'play' || screenNow !== 'play') {
     send({ t: 'stance', n: player.stance });
     return;
   }
   const n = to == null ? player.stance + Math.sign(d) : clamp(Math.round(to), 0, STANCES.length - 1);
   if (n === player.stance || n < 0 || n >= STANCES.length) {
-    if (d > 0 && n >= STANCES.length) toast('Already at the net');
+    if (d > 0 && n >= STANCES.length) toast('You’re at the net already');
     send({ t: 'stance', n: player.stance });
     return;
   }
   const up = n > player.stance;
+  stepped = true;
   setStance(n);
   // said, or the move would look ignored
   let after = '';
-  if ((ball.state === 'held' || (ball.state === 'dead' && !match.over)) && match.server === 'P') after = ' · after your serve';
-  else if (up && ball.state === 'live' && player.plan?.target && player.plan.kind === 'bounce') after = ' · after this shot';
-  toast(`${up ? '▲' : '▼'} ${STANCES[n].name}${after}`);
+  if ((ball.state === 'held' || (ball.state === 'dead' && !match.over)) && match.server === 'P') after = 'after your serve';
+  else if (up && ball.state === 'live' && player.plan?.target && player.plan.kind === 'bounce') after = 'after this shot';
+  toast(`${up ? 'Up' : 'Back'} to ${STANCES[n].to}`, 1100, after);
   chime(up ? 330 : 250, 0.08, 0.16);
 }
 
@@ -2645,6 +2681,7 @@ function playerHit(contact, offCenter) {
   else planCpu();
   lastHitSpeed = ctrl.swingPeak;
   lastHitSmash = smash;
+  stats.top = Math.max(stats.top, ctrl.swingPeak);
   if (smash) smashFx('SMASH!');
   else {
     trail.material.color.setHex(TRAIL_COLOR);
@@ -2704,7 +2741,7 @@ function cpuHit(over = false) {
   cpu.swingT = 0.3;
   cpu.swingOver = smash;
   planPlayer();
-  if (smash) smashFx('SMASH!', 'CPU', true);
+  if (smash) smashFx('SMASH!', 'The computer', true);
   else {
     trail.material.color.setHex(TRAIL_COLOR);
     hitSound();
@@ -2733,8 +2770,7 @@ const fx = { shake: 0 };
 function smashFx(text, sub = '', theirs = false) {
   fx.shake = theirs ? 0.2 : 0.35;
   trail.material.color.setHex(0xffa040);
-  banner(`<span class="smash">${text}</span>`, sub, 750);
-  $('banner').classList.toggle('theirs', theirs);
+  banner(text, sub, 750, theirs ? 'them' : 'you', theirs ? 'smash theirs' : 'smash');
   playAt('smash', 1, ball.x, ball.y, ball.z);
 }
 
@@ -2759,14 +2795,14 @@ const SHOTS = {
 // seq: the balls of the drill, round and round. 'drive:F' = a drive to your forehand, B = backhand,
 // FW / BW = wide to that side (you run for it), M = down the middle.
 const DRILLS = [
-  { name: 'Soft touch', tip: 'At the net · a short, soft swing · drop it in the green', n: 8, seq: ['dink:F', 'dink:B'] },
-  { name: 'Volleys', tip: 'At the net · punch it out of the air, before it bounces', n: 8, seq: ['volley:F', 'volley:B'] },
-  { name: 'Forehand drives', tip: 'Baseline · a big, strong swing · land it deep, in the green', n: 8, seq: ['drive:F'] },
-  { name: 'Backhand drives', tip: 'Baseline · across your body · strong and deep', n: 8, seq: ['drive:B'] },
-  { name: 'Side to side', tip: 'Baseline · wide one side, wide the other · keep swinging', n: 10, seq: ['drive:FW', 'drive:BW'] },
-  { name: 'Soft, then strong', tip: 'A soft one at the net, then a strong one from the baseline', n: 10, seq: ['dink:F', 'drive:F', 'dink:B', 'drive:B'] },
-  { name: 'Overheads', tip: 'Mid-court · paddle up, then swing down hard', n: 6, seq: ['smash:M'] },
-  { name: 'Mix it up', tip: 'Anything can come · watch where you are moved to, and the green', n: 12, seq: null },
+  { name: 'Soft touch', tip: 'Up at the net. A short, soft swing that drops the ball in the green.', n: 8, seq: ['dink:F', 'dink:B'] },
+  { name: 'Volleys', tip: 'Up at the net. Punch it out of the air, before it bounces.', n: 8, seq: ['volley:F', 'volley:B'] },
+  { name: 'Forehand drives', tip: 'From the baseline. A big, strong swing that lands deep, in the green.', n: 8, seq: ['drive:F'] },
+  { name: 'Backhand drives', tip: 'From the baseline. Swing across your body, strong and deep.', n: 8, seq: ['drive:B'] },
+  { name: 'Side to side', tip: 'From the baseline. Wide to one side, then the other. Keep swinging.', n: 10, seq: ['drive:FW', 'drive:BW'] },
+  { name: 'Soft, then strong', tip: 'A soft one up at the net, then a strong one from the baseline.', n: 10, seq: ['dink:F', 'drive:F', 'dink:B', 'drive:B'] },
+  { name: 'Overheads', tip: 'From mid-court. Paddle up, then swing down hard.', n: 6, seq: ['smash:M'] },
+  { name: 'Mix it up', tip: 'Anything can come. Watch where you’re moved to, and the green.', n: 12, seq: null },
 ];
 const MIX = ['dink:F', 'dink:B', 'volley:F', 'volley:B', 'drive:F', 'drive:B', 'drive:FW', 'drive:BW', 'smash:M'];
 
@@ -2887,12 +2923,14 @@ function setAvatarVisible(av, v) {
   for (const arm of [av.arm, av.off]) for (const m of Object.values(arm)) m.visible = v;
 }
 
-// what the mode shows: the machine or the opponent, the drill panel or the score
+// what the mode shows: the machine or the opponent, the drill panel or the score. (On the start screen
+// they are both there: see "across the net".)
 function applyTrainScene() {
   const on = train.on;
-  machine.group.visible = on;
-  setAvatarVisible(cpu.avatar, !on);
-  if (!on) zoneBox.visible = landMark.visible = false;
+  const both = screenNow === 'menu' && phase !== 'play';
+  machine.group.visible = on || both;
+  setAvatarVisible(cpu.avatar, !on || both);
+  if (!on || screenNow !== 'play') zoneBox.visible = landMark.visible = false;
   $('train').classList.toggle('hidden', !on || phase !== 'play');
   $('score').classList.toggle('hidden', on || phase !== 'play');
 }
@@ -2904,6 +2942,7 @@ function setTraining(on) {
   if (train.on !== on) {
     train.on = on;
     applyTrainScene();
+    syncOptions();
     if (lobby.step === 'cpu' || lobby.step === 'train') lobbyStep(on ? 'train' : 'cpu');
     if (phase === 'play') {
       if (on) startTraining();
@@ -2916,11 +2955,7 @@ function setTraining(on) {
 // R, Restart warm-up on the phone, a hard swing after the last drill, or Play on the phone
 function startTraining() {
   Object.assign(match, { you: 0, cpu: 0, server: 'A', over: false }); // (no serve of yours to wait for)
-  phase = 'play';
-  hide('setup');
-  if (ctrl.source !== 'none') hide('lobby');
-  show('court');
-  applyTrainScene();
+  onCourt();
   Object.assign(rally, { lastHitter: null, bounces: 0, hits: 0, smash: false });
   Object.assign(train, { drill: 0, ball: 0, results: [], cur: null, next: null, feedAt: Infinity, drillAt: Infinity, cued: false, done: false });
   Object.assign(train, { startAt: clock, endAt: 0, balls: 0, inCount: 0, target: 0, streak: 0, top: 0 });
@@ -2942,7 +2977,7 @@ function startTraining() {
 function beginDrill(i) {
   const d = DRILLS[i];
   Object.assign(train, { drill: i, ball: 0, results: [], cur: null, drillAt: Infinity });
-  banner(esc(d.name), `${i + 1} of ${DRILLS.length} · ${esc(d.tip)}`, 2600);
+  banner(d.name, d.tip, 2600);
   chime(523, 0.14, 0.16);
   renderTrain();
   queueBall(2.4);
@@ -3077,6 +3112,12 @@ function trainOnHit(smash, inAir) {
   train.top = Math.max(train.top, ctrl.swingPeak);
 }
 
+// a call with a word on what to change ('In · swing harder, hit it deeper'), as the toast has it
+function call(text) {
+  const [said, tip = ''] = text.split(' · ');
+  return [said, 1300, tip && `${tip[0].toUpperCase()}${tip.slice(1)}`];
+}
+
 // the ball in play is done with: mark it, say so, and line up the next one (or the next drill)
 function trainResult(kind, text) {
   if (!train.cur) return;
@@ -3101,7 +3142,7 @@ function trainResult(kind, text) {
     if (kind === 'in') chime(620, 0.1, 0.13);
     else chime(200, 0.16, 0.14);
   }
-  toast(text, 1300);
+  toast(...call(text));
   renderTrain();
   sendTrainScore(text);
   if (train.ball >= d.n) {
@@ -3111,7 +3152,7 @@ function trainResult(kind, text) {
     const hit = train.results.filter((r) => r !== 'miss').length;
     const on = train.results.filter((r) => r === 'target').length;
     setTimeout(() => {
-      if (train.on && phase === 'play' && train.drillAt < Infinity) banner(`${on} of ${d.n} on target`, `${esc(d.name)} · ${hit} in`, 1300);
+      if (train.on && phase === 'play' && train.drillAt < Infinity) banner(`${on} of ${d.n} on target`, hit > on ? `${d.name}: ${hit} went in` : d.name, 1300);
     }, 700);
   } else queueBall(assist.feedGap);
 }
@@ -3121,7 +3162,7 @@ function trainResume() {
   if (train.done) return;
   const d = DRILLS[train.drill];
   renderTrain();
-  banner('Back on!', esc(d.name), 1800);
+  banner('Back on!', d.name, 1800);
   if (train.ball >= d.n) train.drillAt = clock + 1;
   else queueBall(2.5);
 }
@@ -3148,9 +3189,9 @@ function finishTraining() {
   match.over = true;
   match.overAt = clock;
   setStance(0);
-  const sum = `${train.inCount} of ${train.balls} in · ${train.target} on target · top swing ${Math.round(train.top * 3.6)} km/h · ${mmss(train.endAt - train.startAt)}`;
-  banner('WARM-UP DONE', `${sum}<br>Swing hard or press R to go again · T for a match`, 0);
+  clearBanner();
   sfxWin(true);
+  resultSoon(0.4);
   renderTrain();
   sendTrainScore('Warm-up done!', true);
 }
@@ -3163,9 +3204,9 @@ function sendTrainScore(msg, over = false) {
 // the drill panel at the top: which drill, a dot for every ball of it, and the totals
 function renderTrain() {
   const d = DRILLS[train.drill];
-  $('trStep').textContent = train.done ? 'Warm-up done' : `Warm-up · ${train.drill + 1} of ${DRILLS.length}`;
+  $('trStep').textContent = `Drill ${train.drill + 1} of ${DRILLS.length}`;
   $('trName').textContent = d.name;
-  $('trTip').textContent = train.done ? `All ${DRILLS.length} drills done` : d.tip;
+  $('trTip').textContent = d.tip;
   let dots = '';
   for (let i = 0; i < d.n; i++) dots += `<i class="${train.results[i] || (i === train.results.length && !train.done ? 'now' : '')}"></i>`;
   $('trDots').innerHTML = dots;
@@ -3175,7 +3216,7 @@ function renderTrain() {
 }
 function renderTrainStats() {
   const t = (train.done ? train.endAt : clock) - train.startAt;
-  $('trStats').textContent = `On target ${train.target} · In ${train.inCount} of ${train.balls} · ${mmss(Math.max(0, t))}`;
+  $('trStats').textContent = `${train.target} on target, ${train.inCount} of ${train.balls} in, ${mmss(Math.max(0, t))}`;
 }
 
 const _aim = new THREE.Vector3();
@@ -3310,6 +3351,7 @@ function updatePlayer(dt) {
   _posVel.subVectors(_rel, _relPrev).divideScalar(Math.max(dt, 1e-3));
   _relPrev.copy(_rel);
   if (_posVel.length() < 60) ctrl.vel.lerp(_posVel, 1 - Math.exp(-dt * 25));
+  if (clock < ctrl.settle) ctrl.vel.set(0, 0, 0); // (it jumps to where the mouse is, and hit the first serve on its way)
   const gyroOk = ctrl.source === 'phone' && ctrl.gyroSeen;
   ctrl.swingSpeed = gyroOk ? ctrl.gyroSpeed * (ctrl.armLen + rigP.reach) * ctrl.gainYaw : ctrl.vel.length();
   ctrl.swingPeak = Math.max(ctrl.swingSpeed, ctrl.swingPeak * Math.exp(-dt * 7));
@@ -3436,7 +3478,11 @@ function showGuide(cls, text, at, sizePx, approachK, approachAlpha) {
   if (cls !== guideClass) guideDom.root.className = cls;
   guideClass = cls;
   if (cls === 'hidden') return;
-  if (text !== guideText) guideDom.cue.textContent = text;
+  if (text !== guideText || cls !== guideDom.cls) {
+    guideDom.cue.textContent = text;
+    if (text.length !== guideText.length || cls !== guideDom.cls) guideDom.half = guideDom.cue.offsetWidth / 2 + 12; // (measured only when it may have changed)
+    guideDom.cls = cls;
+  }
   guideText = text;
   // follow the spot on screen, kept inside the edges (bottom centre if it is behind you)
   const w = window.innerWidth;
@@ -3448,6 +3494,8 @@ function showGuide(cls, text, at, sizePx, approachK, approachAlpha) {
   const st = guideDom.root.style;
   st.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
   st.setProperty('--size', `${Math.round(sizePx)}px`);
+  const side = Math.round(clamp(x, guideDom.half, Math.max(guideDom.half, w - guideDom.half)) - x);
+  if (side !== guideDom.side) st.setProperty('--side', `${(guideDom.side = side)}px`);
   if (approachK != null) {
     guideDom.approach.style.transform = `scale(${approachK.toFixed(3)})`;
     guideDom.approach.style.opacity = approachAlpha.toFixed(2);
@@ -3474,7 +3522,7 @@ function updateGuide() {
   guideStem.visible = guideFoot.visible = !!target;
   if (!target) {
     if (guide.on && phase === 'play' && incoming && plan && plan.out && rally.bounces === 0 && plan.landing) {
-      showGuide('on out', 'OUT · let it go', _cue.set(plan.landing.x, 0.3, plan.landing.z), 60);
+      showGuide('on out', 'Out! Let it go', _cue.set(plan.landing.x, 0.3, plan.landing.z), 60);
     } else showGuide('hidden');
     return;
   }
@@ -3493,9 +3541,9 @@ function updateGuide() {
   if (serve) cls += ' serve';
   if (over) cls += ' smash';
   if (!approach) cls += ' noapproach';
-  let text = serve ? 'Swing to serve' : now ? (over ? 'SMASH!' : 'SWING!') : tc > 0 ? `${over ? 'Paddle up · ' : ''}${tc.toFixed(1)}s` : '';
+  let text = serve ? 'Swing to serve' : now ? (over ? 'SMASH!' : 'SWING!') : tc > 0 ? `${over ? 'Paddle up ' : ''}${tc.toFixed(1)}` : '';
   // a high ball you could smash from further up the court
-  if (!serve && !now && plan.stepHint && player.stance === 0 && rally.bounces === 0) text = '▲ Step in to smash it';
+  if (!serve && !now && plan.stepHint && player.stance === 0 && rally.bounces === 0) text = 'Step in to smash it';
   const size = clamp(110 / Math.max(0.3, camera.position.distanceTo(target)), 46, 92); // a little bigger when close
   showGuide(cls, text, target, size, approach ? 1 + clamp(tc / 1.2, 0, 1) * 1.7 : null, clamp((1.6 - tc) / 0.4, 0, 1));
 }
@@ -3503,7 +3551,8 @@ function updateGuide() {
 function setGuide(on) {
   guide.on = on;
   localStorage.setItem('pb-guide', on ? 'on' : 'off');
-  banner(on ? 'Hit guide on' : 'Hit guide off', on ? 'The ring shows where to meet the ball, the countdown when' : '', 1200);
+  syncOptions();
+  echo(on ? 'Hit guide on' : 'Hit guide off', on ? 'The ring shows where to meet the ball, the count when' : '');
   send({ t: 'guide-state', on });
 }
 
@@ -3512,8 +3561,8 @@ function setZone(z) {
   if (!z) return;
   zone = z;
   localStorage.setItem(ZONE_KEY, z.id);
-  const sub = `swing within ${Math.round(z.r * 100)} cm of the ball${z.bodyR ? ', or as it reaches your chest' : ''}`;
-  banner(`Hit zone: ${z.name}`, sub, 1500);
+  syncOptions();
+  echo(`Hit zone: ${z.name}`, `Swing within ${Math.round(z.r * 100)} cm of the ball${z.bodyR ? ', or as it reaches your chest' : ''}`);
   send({ t: 'zone-state', zone: z.id });
 }
 function stepZone(dir) {
@@ -3527,8 +3576,15 @@ function setViewWidth(w) {
   if (!w) return;
   viewWidth = w;
   localStorage.setItem(VIEW_KEY, w.id);
-  banner(`View: ${w.name}`, '', 900);
+  syncOptions();
+  echo(`View: ${w.name}`);
   send({ t: 'view-state', view: w.id });
+}
+// where you see it from: your own eyes, or behind you
+function setCamera(mode) {
+  view.mode = mode;
+  syncOptions();
+  echo(mode === 'pov' ? 'Through your eyes' : 'From behind you');
 }
 function stepViewWidth(dir) {
   // dir +1 = wider, -1 = narrower
@@ -3536,21 +3592,201 @@ function stepViewWidth(dir) {
   setViewWidth(VIEW_WIDTHS[clamp(i + dir, 0, VIEW_WIDTHS.length - 1)]);
 }
 
+// ---------------------------------------------------------------- across the net
+// On the start screen, and after a match, the court is the picture and the words are laid over the left of
+// it. Whoever you point at comes up to the net and the other one waits further back: the computer keeps a
+// ball up on its paddle, a friend waves theirs, the ball machine throws one past you. Then the camera goes
+// back to your end ('hand'), where the code to scan comes up on your paddle, and they go back to theirs.
+const SPOTS = {
+  front: new THREE.Vector3(0.55, 0, -2.75),
+  behind: { cpu: new THREE.Vector3(2.05, 0, -5.9), machine: new THREE.Vector3(2.15, 0, -5.7) },
+  aside: { cpu: new THREE.Vector3(4.7, 0, -5.4), machine: new THREE.Vector3(5.2, 0, -5) },
+  home: { cpu: new THREE.Vector3(-1.5, 0, -HALF_L + 0.5), machine: new THREE.Vector3(0, 0, SHOTS.drive.mz) },
+};
+const stage = {
+  set: false, // everyone has a place (the first time, they are simply there)
+  t: 0, // s, for what they do while they wait
+  cpu: { pos: cpu.pos, vel: new THREE.Vector3() },
+  machine: { pos: machine.pos, vel: new THREE.Vector3() },
+  dir: new THREE.Vector3(-0.9, 0, 0.4).normalize(), // the paddle: where it points, the way its face looks...
+  face: new THREE.Vector3(0, 1, 0.25).normalize(),
+  k: 0.6, // ...and how far out the arm is
+};
+// who it is: pointed at while you pick, picked, or just played
+function stageWho() {
+  if (screenNow === 'result' && result) return result.who;
+  if (screenNow === 'menu') return lobby.step === 'pick' ? lobby.who : lobby.step;
+  return train.on ? 'train' : net.state !== 'off' || lobby.step === 'friend' ? 'friend' : 'cpu';
+}
+// which picture is behind the words: 'net', 'hand', or none (you're setting up, or playing)
+function stageView() {
+  if (screenNow === 'result') return 'net';
+  if (screenNow !== 'menu') return null;
+  const scan = lobby.step === 'cpu' || lobby.step === 'train' || (lobby.step === 'friend' && net.state !== 'off');
+  return scan && ctrl.source === 'none' ? 'hand' : 'net';
+}
+const _stDir = new THREE.Vector3();
+const _stFace = new THREE.Vector3();
+const _stLocal = new THREE.Vector3();
+const _stQ = new THREE.Quaternion();
+const _stPaddle = new THREE.Vector3();
+function drawStage(dt, v) {
+  const who = stageWho();
+  const up = who === 'train' ? 'machine' : 'cpu'; // the one at the net
+  const still = calm.matches;
+  stage.t += dt;
+  for (const k of ['cpu', 'machine']) {
+    const to = v === 'hand' ? (k === up ? SPOTS.home[k] : SPOTS.aside[k]) : k === up ? SPOTS.front : SPOTS.behind[k];
+    if (!stage.set || still) {
+      stage[k].pos.copy(to);
+      stage[k].vel.set(0, 0, 0);
+    } else steer(stage[k], to, 5, 16, dt);
+  }
+  stage.set = true;
+  const there = stage[up].pos.distanceTo(SPOTS.front) < 0.4;
+  let shown = false; // the ball
+
+  // the one with the paddle
+  if (vsPeer() && net.remote) drawRemote(dt, true); // a friend you're playing: as they really hold it
+  else {
+    const t = still ? 0.6 : stage.t;
+    let k = 0.6;
+    if (screenNow === 'result' && who !== 'train') {
+      // a paddle held out over the net, for you to tap; or up in the air, if they won
+      if (result.won) _stDir.set(-0.3, 0.32 + 0.1 * Math.max(0, Math.sin(t * 7)) * (t % 3 < 0.9 ? 1 : 0), 1);
+      else _stDir.set(-0.35, 1, 0.25 + 0.12 * Math.sin(t * 6));
+      _stFace.set(result.won ? 0.9 : 0, 0, result.won ? 0.3 : 1);
+      k = 0.85;
+    } else if (who === 'friend') {
+      // over here! (a few waves, then a rest)
+      const wave = t % 3.4 < 1.9 ? Math.sin((t % 3.4) * 9.9) : 0;
+      _stDir.set(-0.5 + 0.42 * (still ? 0 : wave), 1, 0.3);
+      _stFace.set(0, 0, 1);
+      k = 0.9;
+    } else if (who === 'cpu') {
+      _stDir.set(-0.92, 0, 0.4);
+      _stFace.set(0, 1, 0.22);
+      k = 0.62;
+    } else {
+      _stDir.set(-0.35, -0.8, 0.45); // at rest
+      _stFace.set(0, 0, 1);
+      k = 0.5;
+    }
+    const e = still ? 1 : 1 - Math.exp(-dt * 12);
+    stage.dir.lerp(_stDir.normalize(), e).normalize();
+    stage.face.lerp(_stFace.normalize(), e).normalize();
+    stage.k += (k - stage.k) * e;
+    basisQuat(stage.dir, stage.face, _stQ);
+    // the ball it keeps up: each time a little higher or lower than the last. The paddle gives with it
+    let dip = 0;
+    let high = 0;
+    if (who === 'cpu' && screenNow !== 'result' && v === 'net') {
+      const beat = 0.62;
+      const n = Math.floor(t / beat);
+      const f = t / beat - n;
+      const top = still ? 0.3 : 0.4 + 0.09 * Math.sin(n * 2.4);
+      dip = still ? 0 : -0.035 * Math.exp(-((Math.min(f, 1 - f) / 0.12) ** 2));
+      high = 4 * top * f * (1 - f);
+      shown = there;
+    }
+    _stLocal.set(-stage.dir.x, stage.dir.y, -stage.dir.z);
+    drawBody(cpu, rigA, true, _stLocal, 0.5, _stQ, _stPaddle, null, 0, stage.k, _stFace.set(0, dip, 0));
+    if (shown) Object.assign(ball, { x: _stPaddle.x, y: _stPaddle.y + BALL_R + 0.012 + high, z: _stPaddle.z + 0.01 });
+    cpu.armDir.copy(stage.dir);
+  }
+
+  // the machine: its barrel looks about, and now and then it throws one over the net, past you
+  const m = machine;
+  const every = 2.6;
+  const f = (stage.t % every) - 0.9;
+  const throws = who === 'train' && v === 'net' && there && !still;
+  m.kick = throws && f > 0 ? Math.exp(-f * 9) : 0;
+  m.group.position.set(m.pos.x, 0, m.pos.z - m.kick * 0.07);
+  m.head.rotation.y = still ? 0.2 : throws ? 0.2 : 0.35 * Math.sin(stage.t * 0.9);
+  m.head.rotation.x = -0.3;
+  m.lamp.material.color.setHex(throws && f > -0.5 && f < 0 ? 0xff7a1a : 0x2bd47d);
+  if (throws && f > 0 && f < 1.05) {
+    shown = true;
+    Object.assign(ball, { x: m.pos.x + 0.1 + 1.1 * f, y: MUZZLE_Y + 0.1 + 4.6 * f - (G / 2) * f * f, z: m.pos.z + MUZZLE_Z + 4.4 * f });
+  }
+  ball.state = shown ? 'shown' : 'hidden';
+}
+
 // ---------------------------------------------------------------- camera
 const _eye = new THREE.Vector3();
 const _want = new THREE.Vector3();
 const _toBall = new THREE.Vector3();
 const lookDir = new THREE.Vector3(0, -0.24, -1).normalize();
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+// The words sit beside the picture, or on a narrow screen under it (as in index.html). So whoever it's of
+// stands to the side, or higher up: the picture is moved over by that much of the screen ('lens').
+const narrow = matchMedia('(max-width: 820px), (max-aspect-ratio: 1/1)');
+const lens = { x: 0, y: 0, w: 0, h: 0 };
+function setLens(x, y) {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  if (Math.abs(x) < 5e-4 && Math.abs(y) < 5e-4) x = y = 0;
+  if (x === lens.x && y === lens.y && w === lens.w && h === lens.h) return;
+  Object.assign(lens, { x, y, w, h });
+  if (x || y) camera.setViewOffset(w, h, -x * w, y * h, w, h);
+  else camera.clearViewOffset();
+}
+// From one of these views to the next in one smooth move: where the camera was, and how far along it is
+const GLIDE = 0.8; // s
+const glide = { view: '', from: '', t: 1, pos: new THREE.Vector3(), q: new THREE.Quaternion(), fov: 0, x: 0, y: 0 };
+const _goalP = new THREE.Vector3();
+const _goalQ = new THREE.Quaternion();
 function updateCamera(dt) {
   const k = 1 - Math.exp(-dt * 3);
-  const pov = phase !== 'setup' && view.mode === 'pov';
-  player.avatar.head.visible = !pov;
-  player.avatar.cap.visible = !pov;
-  playerBlob.visible = !pov; // your own disc sits right under the camera: a smudge, and no help
+  const st = stageView(); // the start screen, or how a match ended: the court behind the words
+  const pov = !st && phase !== 'setup' && view.mode === 'pov';
+  const now = st || (phase === 'setup' ? 'setup' : view.mode);
+  if (now !== glide.view) {
+    // (V, between your eyes and behind you, is at once: so is everything for those who asked for no motion)
+    const cut = !glide.view || calm.matches || (view.mode === now && (glide.view === 'pov' || glide.view === 'chase'));
+    Object.assign(glide, { view: now, from: glide.view, t: cut ? 1 : 0, fov: camera.fov, x: lens.x, y: lens.y });
+    glide.pos.copy(camera.position);
+    glide.q.copy(camera.quaternion);
+  }
+  // (coming in from outside, your own head and arms are there until the camera is close to them)
+  const own = pov && (glide.t > 0.55 || glide.from === 'hand');
+  // (nor do you pass through your own back, on the way from where the code was to where you stand now)
+  player.avatar.group.visible = !st && !(pov && glide.from === 'hand' && glide.t < 0.9);
+  player.avatar.paddle.visible = !st;
+  player.avatar.head.visible = !own;
+  player.avatar.cap.visible = !own;
+  playerBlob.visible = !pov && !st; // your own disc sits right under the camera: a smudge, and no help
   // first person: no arms, just the paddle, so nothing sits between you and the ball
-  for (const arm of [player.avatar.arm, player.avatar.off]) for (const m of Object.values(arm)) m.visible = !pov;
+  for (const arm of [player.avatar.arm, player.avatar.off]) for (const m of Object.values(arm)) m.visible = !own && !st;
   let fov = CHASE_FOV + (viewWidth.fov - VIEW_WIDTHS[0].fov) * 0.75;
-  if (phase === 'setup') {
+  let lx = 0;
+  let ly = 0;
+  if (st === 'net') {
+    // up at the net, whoever it is across it, to the right of the words (or above them)
+    if (narrow.matches) {
+      camera.position.set(0.5, 1.5, 2.3);
+      camLook.set(0.42, 1.02, -2.75);
+      fov = 46;
+      ly = screenNow === 'result' ? 0.24 : 0.2;
+    } else {
+      const arena = venue.id === 'indoor'; // (its scoreboard hangs higher)
+      camera.position.set(0.3, 1.62, 2.5);
+      camLook.set(-1.7, arena ? 1.86 : 1.47, -4);
+      fov = 44;
+      ly = screenNow === 'result' ? (arena ? 0.05 : 0.1) : 0; // (the coffee is along the bottom)
+    }
+    camera.lookAt(camLook);
+  } else if (st === 'hand') {
+    // your end, through your eyes, where you will serve from: the paddle with the code on it comes up here
+    camera.position.set(player.pos.x, 1.63 * rigP.s, player.pos.z - 0.12 * rigP.s);
+    camLook.copy(camera.position).add(lookDir.set(0, -0.24, -1).normalize());
+    camera.lookAt(camLook);
+    fov = viewWidth.fov;
+    if (narrow.matches) ly = 0.12;
+    else lx = 0.2;
+  } else if (phase === 'setup') {
+    if (narrow.matches) ly = 0.16;
+    else lx = 0.2;
     // calibration: look over your own shoulder so you can see the arm and the reach you sweep
     const sh = playerShoulderW;
     camera.position.lerp(_want.set(sh.x + 2.2 * ctrl.hand, 2.1, sh.z + 2.6), k);
@@ -3619,9 +3855,22 @@ function updateCamera(dt) {
     camera.position.x += (Math.random() - 0.5) * a;
     camera.position.y += (Math.random() - 0.5) * a;
   }
-  if (Math.abs(camera.fov - fov) > 0.05) {
-    camera.fov += (fov - camera.fov) * (1 - Math.exp(-dt * 6));
+  if (glide.t < 1 && (st || pov)) {
+    glide.t = Math.min(1, glide.t + dt / GLIDE);
+    const t = glide.t;
+    const e = t < 0.5 ? 4 * t * t * t : 1 - (2 - 2 * t) ** 3 / 2;
+    camera.position.lerpVectors(glide.pos, _goalP.copy(camera.position), e);
+    camera.quaternion.slerpQuaternions(glide.q, _goalQ.copy(camera.quaternion), e);
+    camera.fov = glide.fov + (fov - glide.fov) * e;
     camera.updateProjectionMatrix();
+    setLens(glide.x + (lx - glide.x) * e, glide.y + (ly - glide.y) * e);
+  } else {
+    const e = st || calm.matches ? 1 : 1 - Math.exp(-dt * 6);
+    if (Math.abs(camera.fov - fov) > (st ? 1e-3 : 0.05)) {
+      camera.fov += (fov - camera.fov) * e;
+      camera.updateProjectionMatrix();
+    }
+    setLens(lens.x + (lx - lens.x) * e, lens.y + (ly - lens.y) * e);
   }
   fadeOwnPaddle(pov);
 }
@@ -3657,16 +3906,45 @@ function fadeOwnPaddle(pov) {
   });
 }
 
-// ---------------------------------------------------------------- HUD
+// ---------------------------------------------------------------- the page over the court
 const $ = (id) => document.getElementById(id);
-const show = (id) => $(id).classList.remove('hidden');
-const hide = (id) => $(id).classList.add('hidden');
+// It shows one thing at a time (body[data-screen], see index.html): the start screen ('menu'), setting up
+// your phone ('setup'), the match itself ('play'), or how it ended ('result').
+let screenNow = 'menu';
+function syncScreen() {
+  const up = (id) => !$(id).classList.contains('hidden');
+  const s = up('lobby') ? 'menu' : up('result') ? 'result' : up('setup') ? 'setup' : 'play';
+  if (s === screenNow) return;
+  screenNow = s;
+  document.body.dataset.screen = s;
+  if (s !== 'play') openSettings(false);
+  if (s === 'play' || s === 'setup') closeCoffee(); // (it would lie over the court)
+  if (s === 'menu') {
+    // (the ball, the machine and the rest are where the start screen has them: see drawStage)
+    marker.visible = false;
+    if (phase !== 'play') player.pos.set(1.5, 0, HALF_L + 0.35);
+  }
+  applyTrainScene();
+  updateBoard();
+}
+const show = (id) => {
+  $(id).classList.remove('hidden');
+  syncScreen();
+};
+const hide = (id) => {
+  $(id).classList.add('hidden');
+  syncScreen();
+};
+
+// What the umpire says, big in the middle. tone: 'you' or 'them', whoever won the point it calls (in their
+// colour). look: 'smash', and 'smash theirs' for the other side's, up high, out of the way of the ball.
 let bannerTimer = null;
-function banner(text, sub = '', ms = 1500) {
+function banner(text, sub = '', ms = 1500, tone = '', look = '') {
   const el = $('banner');
-  el.classList.remove('theirs');
-  el.innerHTML = `${text}${sub ? `<small>${sub}</small>` : ''}`;
-  el.classList.add('show');
+  const line = (tag, said) => Object.assign(document.createElement(tag), { textContent: said });
+  el.replaceChildren(line('b', text), ...(sub ? [line('small', sub)] : []));
+  el.dataset.tone = tone;
+  el.className = `hud show ${look}`;
   clearTimeout(bannerTimer);
   if (ms > 0) bannerTimer = setTimeout(afterBanner, ms);
 }
@@ -3674,22 +3952,38 @@ function clearBanner() {
   clearTimeout(bannerTimer);
   $('banner').classList.remove('show');
 }
+// a new score rolls up into its window, the old one out over the top of it
+function roll(el, n) {
+  while (el.children.length > 1) el.firstElementChild.remove();
+  const old = el.firstElementChild;
+  if (old.textContent === String(n)) return;
+  const next = Object.assign(document.createElement('span'), { textContent: n });
+  el.append(next);
+  if (calm.matches || !next.animate) return old.remove();
+  const move = { duration: 320, easing: 'cubic-bezier(0.23, 1, 0.32, 1)', fill: 'both' };
+  old.animate([{ transform: 'none' }, { transform: 'translateY(-100%)' }], move).onfinish = () => old.remove();
+  next.animate([{ transform: 'translateY(100%)' }, { transform: 'none' }], move);
+}
 function updateScore() {
-  $('youScore').textContent = match.you;
-  $('cpuScore').textContent = match.cpu;
+  roll($('youScore'), match.you);
+  roll($('cpuScore'), match.cpu);
   $('oppName').textContent = oppName();
   $('youServe').classList.toggle('on', match.server === 'P');
   $('cpuServe').classList.toggle('on', match.server === 'A');
   updateBoard(); // and the one in the scene
 }
-// where you are on the court (bottom of the screen), and a short note above it
+// where you are on the court (the little one in the corner), and how to move up it until you have once
 function showCourt() {
-  for (const el of document.querySelectorAll('#court [data-n]')) el.classList.toggle('on', Number(el.dataset.n) === player.stance);
+  $('court').dataset.at = player.stance;
+  $('courtName').textContent = STANCES[player.stance].name;
+  $('courtHint').textContent = stepped || train.on ? '' : ctrl.source === 'mouse' ? 'W or the mouse wheel moves you up.' : 'Swipe up on your phone, or step in, to move up.';
 }
+// a short word at the bottom, with a smaller line under it if there's more to say
 let toastTimer = null;
-function toast(text, ms = 1100) {
+function toast(text, ms = 1100, sub = '') {
   const el = $('toast');
   el.textContent = text;
+  if (sub) el.append(Object.assign(document.createElement('small'), { textContent: sub }));
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
@@ -3700,46 +3994,200 @@ function setSetup(title, text, pct) {
   if (pct == null) hide('setupBarWrap');
   else {
     show('setupBarWrap');
-    $('setupBar').style.width = `${Math.round(pct * 100)}%`;
+    $('setupBar').style.transform = `scaleX(${clamp(pct, 0, 1).toFixed(3)})`;
   }
 }
 let lastHitSpeed = 0;
 let lastHitSmash = false;
+const kmh = (v) => `${Math.round(v * 3.6)} km/h`;
 function updateStatus() {
-  const ctrlEl = $('stCtrl');
-  if (ctrl.source === 'phone') ctrlEl.innerHTML = `<span class="pill ok"></span>Phone paddle${rtcOpen() ? ' · direct' : ''}`;
-  else if (ctrl.source === 'mouse') ctrlEl.innerHTML = '<span class="pill ok"></span>Mouse';
-  else ctrlEl.innerHTML = '<span class="pill"></span>Waiting for phone';
-  $('stArm').textContent = `${Math.round(ctrl.armLen * 100)} cm${ctrl.armSource === 'measured' ? ' · measured' : ''}`;
-  $('stAssist').textContent = train.on ? `Machine · ${assist.name}` : assist.name;
-  if (train.on && phase === 'play') renderTrainStats();
-  $('stZone').textContent = zone.name;
-  $('stView').textContent = viewWidth.name;
-  $('stGuide').textContent = guide.on ? 'On' : 'Off';
-  $('stGfx').textContent = `${gfx.name} · ${gfxNote}`;
-  $('stVenue').textContent = VENUE_NAMES[venue.id];
+  if (train.on && screenNow === 'play') renderTrainStats();
+  $('lastHit').textContent = lastHitSpeed ? `${lastHitSmash ? 'Smash' : 'Last swing'} ${kmh(lastHitSpeed)}` : '';
   // A browser lets a page make sound only once you've clicked it or pressed a key: playing from the
   // phone alone, you may never have. Say so, once, as the match starts.
-  $('stSound').textContent = soundOn() ? 'On' : 'Off · click or press a key here';
-  if (!soundOn() && phase === 'play' && !audio.hinted) {
+  if (!soundOn() && screenNow === 'play' && !audio.hinted) {
     audio.hinted = true;
     toast('Click or press a key on this screen for sound', 4000);
   }
-  $('stSwing').textContent = `${Math.round(ctrl.swingPeak * 3.6)} km/h${lastHitSpeed ? ` · last ${Math.round(lastHitSpeed * 3.6)}${lastHitSmash ? ' smash' : ''}` : ''}`;
-  $('stCourt').textContent = STANCES[player.stance].name;
-  let online = 'Off';
-  let ping = '';
-  if (net.state === 'hosting') online = `Hosting · ${net.hostId}`;
-  else if (vsPeer()) {
-    ping = performance.now() - net.lastHeard > 3000 ? 'not responding' : `${Math.round(net.rtt * 1000)} ms`;
-    online = `vs ${net.peerName} · ${ping}`;
-  }
-  $('stNet').textContent = online;
+  const ping = !vsPeer() ? '' : performance.now() - net.lastHeard > 3000 ? 'not answering' : `${Math.round(net.rtt * 1000)} ms away`;
   $('netPing').textContent = ping;
+  if (!$('settings').classList.contains('hidden')) {
+    const rows = {
+      Paddle: ctrl.source === 'phone' ? `Your phone${rtcOpen() ? ', connected directly' : ''}` : ctrl.source === 'mouse' ? 'The mouse' : 'Waiting for your phone',
+      Arm: `${Math.round(ctrl.armLen * 100)} cm, ${ctrl.armSource === 'measured' ? 'measured' : 'from your height'}`,
+      Swing: kmh(ctrl.swingPeak),
+      Sound: soundOn() ? 'On' : 'Off. Click or press a key on this screen',
+      Picture: gfxNote.replace('×', ' × '),
+    };
+    if (net.state === 'hosting') rows.Online = `Waiting for a friend, code ${net.hostId}`;
+    else if (vsPeer()) rows.Online = `Playing ${net.peerName}, ${ping}`;
+    $('info').replaceChildren(...Object.entries(rows).flatMap(([a, b]) => [Object.assign(document.createElement('dt'), { textContent: a }), Object.assign(document.createElement('dd'), { textContent: b })]));
+  }
   if (net.msg && performance.now() > net.msgUntil) setNetMsg('');
   if (!net.msg) $('netMsg').textContent = onlineHint();
 }
 setInterval(updateStatus, 200);
+
+// ---------------------------------------------------------------- settings
+// The panel at the side (the button in the corner, or Esc): what can be changed in a match, each with its
+// key. The same switches are on the start screen (the level, the court), and most are on the phone too.
+const OPTIONS = {
+  level: { name: () => (train.on ? 'Ball machine' : 'Computer'), keys: ['1', '2', '3'], of: Object.entries(ASSIST).map(([n, a]) => [n, a.name]), now: () => Object.keys(ASSIST).find((n) => ASSIST[n] === assist), set: (v) => setLevel(v) },
+  zone: { name: () => 'Hit zone', keys: ['H'], of: HIT_ZONES.map((z) => [z.id, z.name]), now: () => zone.id, set: (v) => setZone(HIT_ZONES.find((z) => z.id === v)) },
+  guide: { name: () => 'Hit guide', keys: ['G'], of: [['on', 'On'], ['off', 'Off']], now: () => (guide.on ? 'on' : 'off'), set: (v) => setGuide(v === 'on') },
+  camera: { name: () => 'Camera', keys: ['V'], of: [['pov', 'Your eyes'], ['chase', 'Behind you']], now: () => view.mode, set: setCamera },
+  view: { name: () => 'View', keys: ['[', ']'], of: VIEW_WIDTHS.map((w) => [w.id, w.name]), now: () => viewWidth.id, set: (v) => setViewWidth(VIEW_WIDTHS.find((w) => w.id === v)) },
+  venue: { name: () => 'Court', keys: ['L'], of: [['outdoor', 'Outdoor'], ['indoor', 'Indoor arena']], now: () => venue.id, set: (v) => setVenue(v) },
+  gfx: { name: () => 'Graphics', keys: ['Q'], of: GFX_TIERS.map((t) => [t.id, t.name]), now: () => gfx.id, set: (v) => setGfx(GFX_TIERS.find((t) => t.id === v)) },
+};
+$('opts').innerHTML = Object.entries(OPTIONS)
+  .map(
+    ([id, o]) => `<div class="opt"><span id="opt-${id}">${o.name()}</span>
+      <div class="seg" data-set="${id}" style="--n: ${o.of.length}" role="group" aria-labelledby="opt-${id}">${o.of.map(([v, name]) => `<button type="button" value="${v}">${name}</button>`).join('')}</div>
+      <span class="keys" aria-hidden="true">${o.keys.map((k) => `<kbd>${k}</kbd>`).join('')}</span></div>`
+  )
+  .join('');
+// every switch on the page shows what it's set to, whatever set it (a click, a key, the phone)
+function syncOptions() {
+  for (const el of document.querySelectorAll('.seg[data-set]')) {
+    const now = OPTIONS[el.dataset.set].now();
+    [...el.children].forEach((b, i) => {
+      b.setAttribute('aria-pressed', b.value === now);
+      if (b.value === now) el.style.setProperty('--i', i);
+    });
+  }
+  $('opt-level').textContent = OPTIONS.level.name();
+  $('opt-level').parentElement.classList.toggle('hidden', vsPeer());
+}
+document.addEventListener('click', (e) => {
+  const b = e.target instanceof Element && e.target.closest('.seg[data-set] button');
+  if (b) OPTIONS[b.parentElement.dataset.set].set(b.value);
+});
+// a setting changed: said at the bottom, unless the panel is open, where you see it
+function echo(text, sub = '') {
+  if (settingsOpen()) return;
+  toast(text, sub ? 1800 : 1000, sub);
+}
+const settingsOpen = () => !$('settings').classList.contains('hidden');
+// (a panel at the side is over the settings button)
+const panelUp = () => document.body.classList.toggle('panel', settingsOpen() || (netUi.open && screenNow === 'play'));
+function openSettings(on) {
+  if (on === settingsOpen()) return;
+  if (on) {
+    netUi.open = false; // (one panel at a time)
+    renderOnline();
+    clearBanner();
+    $('toast').classList.remove('show');
+    syncOptions();
+    const alone = !vsPeer();
+    $('actNew').firstChild.textContent = train.on ? 'Start over ' : 'New match ';
+    $('actTrain').firstChild.textContent = train.on ? 'Play a match ' : 'Warm up ';
+    $('actTrain').classList.toggle('hidden', !alone);
+    $('actSkip').classList.toggle('hidden', !train.on);
+    $('actLeave').classList.toggle('hidden', !alone);
+    $('actOnline').firstChild.textContent = net.state === 'off' ? 'Play online ' : 'Online match ';
+  } else {
+    // it waited while you were in here: the next ball isn't fired the moment you come out
+    if (cpuServeAt < Infinity) cpuServeAt = Math.max(cpuServeAt, clock + 1.2);
+    if (train.feedAt < Infinity) train.feedAt = Math.max(train.feedAt, clock + 1.2);
+    afterBanner(); // (what it's waiting for, if it's paused)
+  }
+  // (closed, the keys are the game's again: no ring left round a button)
+  const at = document.activeElement;
+  if (!on && (at === $('setBtn') || $('settings').contains(at))) at.blur();
+  $('settings').classList.toggle('hidden', !on);
+  $('setBtn').setAttribute('aria-expanded', on);
+  panelUp();
+  updateStatus();
+}
+$('setBtn').addEventListener('click', () => openSettings(true));
+$('setClose').addEventListener('click', () => openSettings(false));
+for (const [id, act] of [
+  ['actNew', () => newMatch()],
+  ['actTrain', () => setTraining(!train.on)],
+  ['actSkip', () => skipDrill()],
+  ['actLeave', () => toLobby()],
+  ['actOnline', () => toggleOnline(true)],
+]) {
+  $(id).addEventListener('click', () => {
+    openSettings(false);
+    act();
+  });
+}
+
+// ---------------------------------------------------------------- how it ended
+// A moment after the last point: the two of you at the net, the score, how it went, another match, and
+// somebody buys the coffee. It stays until you play again: the phone may be busy with that code meanwhile.
+const RESULT_AFTER = 1.5; // s
+let resultAt = Infinity;
+let result = null; // { who, name, won, you, them, facts }
+function resultSoon(after = RESULT_AFTER) {
+  const secs = (from) => mmss(Math.max(0, clock - from));
+  if (train.on) {
+    result = { who: 'train', won: true, you: train.target, facts: { 'In the court': `${train.inCount} of ${train.balls}`, 'Fastest swing': train.top ? kmh(train.top) : '', Time: secs(train.startAt) } };
+  } else {
+    const shots = stats.longest ? `${stats.longest} shot${stats.longest === 1 ? '' : 's'}` : '';
+    result = { who: vsPeer() ? 'friend' : 'cpu', name: vsPeer() ? net.peerName : 'The computer', won: match.you > match.cpu, you: match.you, them: match.cpu, facts: { 'Longest rally': shots, 'Fastest swing': stats.top ? kmh(stats.top) : '', Time: secs(stats.startAt) } };
+  }
+  resultAt = clock + after;
+}
+function showResult() {
+  resultAt = Infinity;
+  if (!result || !match.over) return;
+  clearBanner();
+  netUi.open = false;
+  ball.state = 'hidden';
+  zoneBox.visible = landMark.visible = false;
+  renderResult();
+  show('result');
+  $('result').scrollTop = 0;
+  $('resTitle').focus({ preventScroll: true });
+}
+function renderResult() {
+  const r = result;
+  if (!r) return;
+  const drills = r.who === 'train';
+  const gone = r.who === 'friend' && !vsPeer(); // (they've left since)
+  const title = drills ? 'You’re warmed up.' : r.won ? 'You win!' : `${r.name} wins.`;
+  $('resTitle').textContent = title;
+  // as big as fits on one line, or two, however long their name is: how many letters the longer of the two has
+  const words = title.split(' ');
+  const longer = words.slice(1).map((_, i) => Math.max(words.slice(0, i + 1).join(' ').length, words.slice(i + 1).join(' ').length));
+  const lines = title.length > 10 ? 2 : 1;
+  $('resTitle').style.setProperty('--l', lines);
+  $('resTitle').style.setProperty('--w', lines > 1 ? Math.min(...longer) : title.length);
+  $('resYou').previousElementSibling.textContent = drills ? 'On target' : 'You';
+  $('resYou').textContent = r.you;
+  $('resThem').parentElement.classList.toggle('hidden', drills);
+  $('resName').textContent = r.name || '';
+  $('resThem').textContent = r.them ?? '';
+  $('resFacts').replaceChildren(
+    ...Object.entries(r.facts)
+      .filter(([, v]) => v)
+      .map(([k, v]) => {
+        const box = document.createElement('div');
+        box.append(Object.assign(document.createElement('dt'), { textContent: k }), Object.assign(document.createElement('dd'), { textContent: v }));
+        return box;
+      })
+  );
+  $('again').textContent = drills ? 'Go again' : gone ? 'Play the computer' : vsPeer() && net.role === 'guest' ? 'Ask for a rematch' : 'Play again';
+  $('change').textContent = drills ? 'Play a match' : vsPeer() ? 'Leave the match' : 'Change opponent';
+  $('resHint').textContent = gone ? `${r.name} left the match.` : ctrl.source === 'phone' ? 'Or swing hard to go again.' : ctrl.source === 'mouse' ? 'Or press R to go again.' : 'Your phone disconnected. You’ll get a new code to scan.';
+  $('resTreat').textContent = drills ? 'Coffee break?' : r.won ? 'Winner buys the coffee.' : 'Loser buys the coffee.';
+}
+$('again').addEventListener('click', () => {
+  if (ctrl.source === 'none') toLobby(train.on ? 'train' : vsPeer() ? 'friend' : 'cpu'); // (the phone has gone since: the code again)
+  else newMatch();
+});
+$('change').addEventListener('click', () => {
+  if (vsPeer()) leaveOnline();
+  if (!train.on) toLobby();
+  else if (ctrl.source === 'none') toLobby('cpu');
+  else setTraining(false); // (warmed up: now the match)
+});
+// Buy Me a Coffee's panel, opened from the button in the corner (their script: see the end of index.html)
+const coffeeOpen = () => $('bmc-iframe')?.parentElement?.style.width === '100%';
+const closeCoffee = () => coffeeOpen() && $('bmc-iframe').parentElement.click();
 
 // ---------------------------------------------------------------- sound
 // The court's sounds are made once, at the start (see sounds.js). Each plays where it happens: left
@@ -3785,7 +4233,7 @@ function toBuffer(chans) {
   return b;
 }
 // (tried at once: a page opened by a click on this site may play straight away; otherwise the first
-// click or key here starts it, and until then the status panel says so)
+// click or key here starts it, and until then the settings panel says so)
 unlockAudio();
 window.addEventListener('pointerdown', unlockAudio);
 window.addEventListener('keydown', unlockAudio);
@@ -3872,9 +4320,17 @@ function sfxWin(won) {
 }
 
 // ---------------------------------------------------------------- networking
-// The steps on the QR card: from your own computer's server (plain http) the phone needs the same Wi-Fi
-// and accepts that computer's certificate; on the website (https) it needs neither.
+// How to scan it: from your own computer's server (plain http) the phone needs the same Wi-Fi and accepts
+// that computer's certificate; on the website (https) it needs neither.
 document.querySelectorAll(location.protocol === 'https:' ? '#lobby .lanOnly' : '#lobby .webOnly').forEach((el) => el.remove());
+// the way round a camera that won't read it: the address, and the code as letters under it
+function phoneAddress(url) {
+  const bold = Object.assign(document.createElement('b'), { id: 'phoneUrl' });
+  // (your own computer's needs its https:// typed, the website's doesn't)
+  bold.textContent = String(url || '').replace(/\?.*$/, '').replace(location.protocol === 'https:' ? /^https:\/\// : /^$/, '');
+  $('typed').replaceChildren(...(url ? ['Or open ', bold, ' on your phone and type the code.'] : ['Lost the connection to the game’s server. Trying again…']));
+  $('lobby').dataset.link = url ? 'up' : 'down';
+}
 let ws = null;
 function send(msg) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -3885,7 +4341,7 @@ function connect() {
   // the origin lets the server hand out phone and share links for the address this page was opened on
   ws.onopen = () => send({ t: 'host', origin: location.origin });
   ws.onclose = () => {
-    $('phoneUrl').textContent = 'Lost connection to the server, retrying…';
+    phoneAddress(null);
     phoneGone(); // (back, this page gets a new code: the phone scans that)
     if (net.state !== 'off') endOnline('Lost the connection to the server');
     setTimeout(connect, 1500);
@@ -3978,7 +4434,7 @@ function onMessage(m) {
   switch (m.t) {
     case 'room':
       $('roomCode').textContent = m.code;
-      $('phoneUrl').textContent = m.phoneUrl;
+      phoneAddress(m.phoneUrl);
       $('qr').innerHTML = m.qrSvg;
       net.shareUrl = typeof m.shareUrl === 'string' ? m.shareUrl : '';
       renderOnline();
@@ -4003,7 +4459,6 @@ function onMessage(m) {
       net.state = 'hosting';
       net.hostId = String(m.id || '').slice(0, 8);
       net.msg = '';
-      netUi.open = true; // the link stays on screen (at the side) once the start screen goes
       renderOnline();
       break;
     case 'mp-paired':
@@ -4043,7 +4498,7 @@ function onMessage(m) {
         phase = 'setup';
         ball.state = 'hidden';
         show('setup');
-        setSetup('Phone connected', 'Follow the steps on your phone.', null);
+        setSetup('Phone connected.', 'Follow the steps on your phone.', null);
       } else {
         // In a match, it waits for this phone to be on its play screen: one that reconnected by itself
         // says so straight away, and the match goes on with its first paddle reading. A new page goes
@@ -4053,10 +4508,13 @@ function onMessage(m) {
           setTimeout(() => {
             if (!pause.mine || ctrl.source !== 'phone') return;
             show('setup');
-            if (ctrl.phonePlaying) setSetup('Match paused', 'Wake your phone up to carry on.', null);
-            else setSetup('Match paused', 'Follow the steps on your phone, then tap <b>Play</b>.', null);
+            if (ctrl.phonePlaying) setSetup('Paused.', 'Wake your phone up to carry on.', null);
+            else setSetup('Paused.', 'Follow the steps on your phone, then tap <b>Play</b>.', null);
           }, 1200);
-        } else banner('Phone reconnected', 'Paddle off? Tap ⚙ on your phone, then Recenter', 2000);
+        } else {
+          banner('Phone reconnected', 'Paddle off? Tap the gear on your phone, then Recenter', 2000);
+          renderResult();
+        }
       }
       break;
     case 'phone-disconnected':
@@ -4082,7 +4540,9 @@ function onMessage(m) {
       // A phone that reconnected by itself says whether it's still on its play screen: then a paused
       // match goes on with its next paddle reading (see 'o'). Otherwise this is the first setup step.
       ctrl.phonePlaying = m.playing === true;
-      if (phase === 'setup' || (pause.mine && !ctrl.phonePlaying)) setSetup('Point at the screen', 'Arm straight, phone like a paddle. Tap <b>Center</b>.', null);
+      // (one that was set up before, and dropped out on the start screen: on from there)
+      if (phase === 'setup' && ctrl.phonePlaying) paddleReady();
+      else if (phase === 'setup' || (pause.mine && !ctrl.phonePlaying)) setSetup('Point at the screen.', 'Arm straight, phone like a paddle. Tap <b>Center</b>.', null);
       break;
     case 'center':
       calibrateCenter();
@@ -4090,7 +4550,7 @@ function onMessage(m) {
       ctrl.reachOver = 0;
       if (phase === 'setup' || pause.mine) {
         reachSphere.visible = true;
-        setSetup('Centered', 'Next: follow the step on your phone.', null);
+        setSetup('Centered.', 'Next: follow the step on your phone.', null);
       } else banner('Recentered', '', 700);
       break;
     case 'reach': // measuring how far your hand goes in and out (Skip on the phone: on is false)
@@ -4099,7 +4559,7 @@ function onMessage(m) {
         setSetup(REACH_TITLE, REACH_TEXT, 0);
       } else {
         ctrl.reachCal = null;
-        setSetup('Centered', 'Next: tap <b>Start</b> and swing big circles.', null);
+        setSetup('Centered.', 'Next: tap <b>Start</b> and swing big circles.', null);
       }
       break;
     case 'sweep':
@@ -4121,7 +4581,8 @@ function onMessage(m) {
       else {
         resumeMine(); // (the match it waited for is over: a new one)
         // online, Play after a recalibration mid-match keeps the match going
-        if (vsPeer() ? !net.sentReady || match.over : phase !== 'play' || match.over) newMatch();
+        if (phase === 'setup') paddleReady();
+        else if (vsPeer() ? !net.sentReady || match.over : phase !== 'play' || match.over) newMatch();
       }
       break;
     case 'restart':
@@ -4178,6 +4639,7 @@ const _remQ = new THREE.Quaternion();
 // R, New match on the phone, a hard swing after match point, or Play on the phone
 function newMatch() {
   if (!vsPeer()) {
+    if (net.state === 'off') lobby.step = lobby.who = train.on ? 'train' : 'cpu';
     if (train.on) startTraining();
     else startMatch();
     return;
@@ -4191,17 +4653,14 @@ function newMatch() {
   } else if (performance.now() - net.againAt > 2000) {
     net.againAt = performance.now();
     peerSend({ k: 'again' });
-    banner('New match', `Asking ${esc(net.peerName)}…`, 1500);
+    banner('New match?', `Asking ${net.peerName}`, 1500);
+    if (screenNow === 'result') $('resHint').textContent = `Asking ${net.peerName}…`;
   }
 }
 
 // our paddle is ready: wait at 0-0 until theirs is too
 function waitForPeer() {
-  phase = 'play';
-  hide('setup');
-  if (ctrl.source !== 'none') hide('lobby');
-  show('score');
-  show('court');
+  onCourt();
   Object.assign(match, { you: 0, cpu: 0, server: net.role === 'guest' ? 'A' : 'P', over: false });
   Object.assign(rally, { lastHitter: null, bounces: 0, hits: 0, smash: false });
   ball.state = 'hidden';
@@ -4215,7 +4674,7 @@ function waitForPeer() {
   peerSend({ k: 'ready' });
   if (net.role === 'host' && net.peerReady) startOnline();
   else {
-    banner(`Waiting for ${esc(net.peerName)}`, 'Starts when both paddles are ready', 0);
+    banner(`Waiting for ${net.peerName}`, 'It starts when both paddles are ready', 0);
     sendScore(`Waiting for ${net.peerName}`);
   }
   renderOnline();
@@ -4261,9 +4720,8 @@ function onPaired(role, name) {
   peerSend({ k: 'ping', t: performance.now() });
   chime(660, 0.16, 0.16);
   netUi.open = false;
-  if (phase === 'play') waitForPeer();
-  // (on the start screen it says so there, with the code to scan next)
-  else if ($('lobby').classList.contains('hidden')) banner(`Matched with ${esc(net.peerName)}`, 'Finish calibrating, then tap Play', 2600);
+  // (on the start screen it says so there, with the code to scan next, unless there's a paddle in hand)
+  if (phase === 'play' || (phase === 'lobby' && ctrl.source !== 'none')) waitForPeer();
   updateScore();
   renderOnline();
 }
@@ -4281,13 +4739,21 @@ function endOnline(text = '') {
     cpu.avatar.scale = 1;
     cpu.avatar.group.scale.setScalar(1);
     ballFix.set(0, 0, 0);
-    if (phase === 'play') {
+    if (phase === 'play' && match.over) renderResult(); // (how it ended stays up)
+    else if (phase === 'play') {
+      lobby.step = lobby.who = 'cpu';
       startMatch();
-      banner(esc(text), 'Now playing the CPU', 2600);
+      banner(text, 'You’re playing the computer now', 2600);
     }
   }
   updateScore();
   renderOnline();
+}
+
+function leaveOnline() {
+  send({ t: 'mp-leave' });
+  netUi.open = false;
+  endOnline(vsPeer() ? 'You left the match' : '');
 }
 
 function onPeer(d) {
@@ -4327,7 +4793,7 @@ function onPeer(d) {
       pause.theirs = true;
       haltPlay();
       afterBanner();
-      sendScore(`Paused: waiting for ${net.peerName}'s phone`);
+      sendScore(`Paused: waiting for ${net.peerName}’s phone`);
       break;
     case 'resume':
       if (!pause.theirs) break;
@@ -4376,11 +4842,11 @@ function peerState(d) {
   else r.off.set(0, 0, 0);
 }
 
-function drawRemote(dt) {
+function drawRemote(dt, placed = false) {
   const r = net.remote;
   if (r) {
     const k = 1 - Math.exp(-dt * 18);
-    cpu.pos.lerp(r.pos, k);
+    if (!placed) cpu.pos.lerp(r.pos, k); // (placed: at the net, see drawStage)
     remPose.dir.lerp(r.dir, k).normalize();
     remPose.q.slerp(r.q, k);
     remPose.ext += (r.ext - remPose.ext) * k;
@@ -4413,7 +4879,7 @@ function peerHit(d) {
   rally.smash = d.s === 1;
   net.pendingCall = null;
   player.plan = null;
-  if (rally.smash) smashFx('SMASH!', esc(net.peerName), true);
+  if (rally.smash) smashFx('SMASH!', net.peerName, true);
   else {
     trail.material.color.setHex(TRAIL_COLOR);
     hitSound(rally.hits === 1); // (the rally's first hit is their serve)
@@ -4481,23 +4947,26 @@ function setNetMsg(text) {
 }
 function onlineHint() {
   if (net.joining && performance.now() - net.joining < 8000) return 'Joining…';
-  if (!vsPeer()) return '';
-  if (net.live) return match.over ? 'Rematch: R, or swing hard.' : 'First to 11, win by 2.';
-  if (!net.sentReady) return ctrl.source === 'none' ? 'Scan the code with your phone, or press M for the mouse.' : 'Tap Play on your phone when ready.';
+  if (!vsPeer() || screenNow === 'menu') return '';
+  if (net.live) return match.over ? 'For a rematch, press R.' : 'First to 11, win by two.';
   return `Waiting for ${net.peerName}…`;
+}
+function toggleOnline(on = !netUi.open) {
+  netUi.open = on;
+  if (on) openSettings(false);
+  renderOnline();
 }
 function renderOnline() {
   const el = $('online');
   const atLobby = !$('lobby').classList.contains('hidden');
-  // in the start screen's "A friend" step while it shows, at the side (O, or while hosting) once it's gone
+  // in the start screen's "A friend" step while that shows, at the side (O) during a match
   const home = atLobby ? $('friendSlot') : document.body;
   if (el.parentElement !== home) home.appendChild(el);
-  el.classList.toggle('docked', atLobby);
-  el.classList.toggle('hidden', !atLobby && !netUi.open);
+  el.className = atLobby ? 'docked' : `side-panel hud${netUi.open ? '' : ' hidden'}`;
+  panelUp();
   $('netIdle').classList.toggle('hidden', net.state !== 'off');
   $('netHosting').classList.toggle('hidden', net.state !== 'hosting');
   $('netPaired').classList.toggle('hidden', net.state !== 'paired');
-  $('netListWrap').classList.toggle('hidden', net.state !== 'off');
   $('netHostId').textContent = net.hostId || '';
   $('netPeer').textContent = net.peerName;
   // while hosting: a link that opens the game and joins this match straight away
@@ -4505,9 +4974,8 @@ function renderOnline() {
   $('netMsg').textContent = net.msg || onlineHint();
   $('netMsg').classList.toggle('err', !!net.msg);
   const list = net.list.filter((x) => x.id !== net.hostId);
-  $('netList').innerHTML = list.length
-    ? list.map((x) => `<li><span>${esc(x.name)}</span><button data-join="${x.id}">Join</button></li>`).join('')
-    : '<li class="none">None right now. Host one!</li>';
+  $('netListWrap').classList.toggle('hidden', !list.length);
+  $('netList').innerHTML = list.map((x) => `<li><span>${esc(x.name)}</span><button type="button" class="btn btn-white" data-join="${x.id}" aria-label="Join ${esc(x.name)}">Join</button></li>`).join('');
   renderLobby();
 }
 function joinLink(id) {
@@ -4532,14 +5000,45 @@ function joinMatch(id) {
 }
 
 // ---- the start screen
-// One thing at a time: who to play (the computer, or a friend online), then the code to scan with the
-// phone. The steps along the top (Pick, Scan, Swing) show how it works and where you are. A friend found,
-// or being waited for, means the friend step whatever was picked. /play?vs=cpu|friend (the home page's
-// buttons) and /play?join=CODE (a friend's link) skip the first step.
-const lobby = { step: 'pick' }; // pick | cpu | friend | train
+// One thing at a time: who to play (the computer, a friend online, the ball machine), then the code to scan
+// with the phone. With a paddle in hand already (you're back here after a match) picking one starts it. A
+// friend found, or being waited for, means the friend step whatever was picked. /play?vs=cpu|friend|train
+// (the home page's buttons) and /play?join=CODE (a friend's link) skip the first step.
+const lobby = { step: 'pick', who: 'cpu' }; // step: pick | cpu | friend | train; who: the one pointed at
 function lobbyStep(step) {
   lobby.step = step;
+  if (step !== 'pick') lobby.who = step;
   lobbyNote('');
+  renderLobby();
+  // (by keyboard, or read aloud: on to what the step says, not back to the top of the page)
+  if (byKey()) $({ pick: 'stepPick', friend: 'stepFriend' }[step] || 'stepScan').querySelector('h1').focus({ preventScroll: true });
+}
+const byKey = () => document.documentElement.classList.contains('by-key');
+// back here from a match, or from how it ended
+function toLobby(step = 'pick') {
+  phase = 'lobby';
+  resultAt = nextServeAt = cpuServeAt = Infinity;
+  match.over = false;
+  pause.mine = null;
+  player.plan = cpu.plan = null;
+  train.cur = train.next = null;
+  train.feedAt = train.drillAt = Infinity;
+  ball.state = 'hidden';
+  clearBanner();
+  setTraining(step === 'train');
+  lobbyStep(step);
+  show('lobby');
+  hide('result');
+  hide('setup');
+  $('lobby').scrollTop = 0;
+}
+// The paddle is in hand (your phone is set up, or it's the mouse). On to the court, unless you're still
+// choosing, or it's a friend you're waiting for: their link stays up until they come
+function paddleReady() {
+  if (vsPeer() || lobby.step === 'cpu' || lobby.step === 'train') return newMatch();
+  phase = 'lobby';
+  show('lobby');
+  hide('setup');
   renderLobby();
 }
 function lobbyNote(text) {
@@ -4551,48 +5050,51 @@ function renderLobby() {
   if (net.state !== 'off') lobby.step = 'friend';
   el.dataset.step = lobby.step;
   el.dataset.net = net.state;
-  // 1 Pick (who; for a friend, host or join too), 2 Scan, 3 Swing (on the court, once the phone is set up)
-  const at = lobby.step === 'pick' || (lobby.step === 'friend' && net.state === 'off') ? 1 : 2;
-  for (const li of el.querySelectorAll('.steps li[data-s]')) {
-    li.classList.toggle('on', Number(li.dataset.s) === at);
-    li.classList.toggle('done', Number(li.dataset.s) < at);
-  }
-  $('friendTitle').innerHTML =
-    net.state === 'hosting'
-      ? '<span class="num">1</span>Send your friend this link'
-      : vsPeer()
-        ? `<span class="num">✓</span>Matched with ${esc(net.peerName)}`
-        : 'Play a friend';
-  $('lobbyBack').textContent = vsPeer() ? '← Leave match' : '← Back';
-  $('levelLabel').textContent = lobby.step === 'train' ? 'Ball machine' : 'CPU';
+  el.dataset.hand = ctrl.source;
+  for (const b of el.querySelectorAll('.foe')) b.classList.toggle('on', b.dataset.who === lobby.who);
+  $('friendTitle').textContent = net.state === 'hosting' ? 'Send them this link.' : vsPeer() ? `You’re playing ${net.peerName}.` : 'Play a friend.';
+  const scan = ctrl.source !== 'none' || net.state === 'off' ? '' : vsPeer() ? 'Now scan the paddle with your phone. The match starts when you’re both ready.' : 'While you wait, scan the paddle with your phone.';
+  $('friendScan').textContent = scan;
+  $('friendScan').classList.toggle('hidden', !scan);
+  $('lobbyBack').lastElementChild.textContent = vsPeer() ? 'Leave the match' : net.state === 'hosting' ? 'Cancel' : 'Back';
+  $('levelLabel').textContent = lobby.step === 'train' ? 'How fast should it feed you?' : 'How good is the computer?';
+  updateBoard();
 }
-// CPU level: the buttons by the code, or keys 1 2 3
+// pointed at (or tabbed to): they come up to the net
+function face(who) {
+  if (lobby.who === who || lobby.step !== 'pick') return;
+  lobby.who = who;
+  renderLobby();
+}
+// how good the CPU is, or how fast the ball machine: the switch by the code, or keys 1 2 3
 function setLevel(n) {
   if (!ASSIST[n]) return;
   assist = ASSIST[n];
-  for (const b of document.querySelectorAll('#levelSeg button')) b.classList.toggle('sel', Number(b.dataset.level) === Number(n));
+  syncOptions();
 }
 // no phone: play with the mouse (or M)
 function useMouse() {
   if (ctrl.source === 'phone' || (vsPeer() && net.sentReady)) return;
+  if (ctrl.source === 'mouse' && screenNow === 'play') return;
   ctrl.source = 'mouse';
-  hide('lobby');
+  ctrl.settle = clock + 0.3;
+  showCourt();
   if (pause.mine) {
     // the phone dropped out of a match against the CPU: it goes on with the mouse
     lobbyNote('');
+    hide('lobby');
     resumeMine();
-    banner('Mouse mode', 'Sweep the mouse through the ball to hit', 1800);
-    return;
-  }
-  newMatch();
-  if (!vsPeer()) banner('Mouse mode', 'Sweep the mouse through the ball to hit', 1800);
+  } else paddleReady();
+  if (screenNow === 'play' && !vsPeer()) banner(train.on ? DRILLS[0].name : 'Your serve', 'Sweep the mouse through the ball to hit it', 2400);
 }
 {
   // the page set the first step already (from the link, before this script loaded)
   const first = $('lobby').dataset.step;
   if (['pick', 'cpu', 'friend', 'train'].includes(first)) lobby.step = first;
   if (net.joinAsked) lobby.step = 'friend';
+  if (lobby.step !== 'pick') lobby.who = lobby.step;
   train.on = lobby.step === 'train'; // /play?vs=train
+  player.pos.set(1.5, 0, HALF_L + 0.35); // where you'll serve from: the start screen's second view is from there
   applyTrainScene();
   const q = new URLSearchParams(location.search);
   const vs = q.get('vs');
@@ -4601,31 +5103,31 @@ function useMouse() {
     const rest = q.toString();
     history.replaceState(null, '', location.pathname + (rest ? `?${rest}` : ''));
   }
-  const pick = (step) => {
-    setTraining(step === 'train');
-    lobbyStep(step);
-  };
-  $('pickCpu').addEventListener('click', () => pick('cpu'));
-  $('pickFriend').addEventListener('click', () => pick('friend'));
-  $('pickTrain').addEventListener('click', () => pick('train'));
-  $('lobbyBack').addEventListener('click', () => {
-    if (net.state === 'off') return lobbyStep('pick');
-    // in a match, or hosting one: leave it, back to host or join
-    send({ t: 'mp-leave' });
-    netUi.open = false;
-    endOnline(vsPeer() ? 'You left the match' : '');
-  });
+  for (const b of document.querySelectorAll('.foe')) {
+    const who = b.dataset.who;
+    b.addEventListener('pointerenter', (e) => e.pointerType !== 'touch' && face(who));
+    b.addEventListener('focus', () => face(who));
+    b.addEventListener('click', () => {
+      setTraining(who === 'train');
+      lobbyStep(who);
+      if (ctrl.source !== 'none' && who !== 'friend') newMatch(); // (the paddle is in hand)
+    });
+  }
+  $('lobbyBack').addEventListener('click', goBack);
   $('useMouse').addEventListener('click', useMouse);
-  $('levelSeg').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-level]');
-    if (b) setLevel(Number(b.dataset.level));
+  $('netWarm').addEventListener('click', () => {
+    newMatch();
+    toast('Your friend can still join', 3200, 'O shows the link again');
   });
-  $('venueSeg').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-venue]');
-    if (b) setVenue(b.dataset.venue);
-  });
-  for (const b of document.querySelectorAll('#venueSeg button')) b.classList.toggle('sel', b.dataset.venue === venue.id);
+  for (const h of document.querySelectorAll('#lobby h1')) h.tabIndex = -1;
+  document.body.dataset.venue = venue.id;
+  syncOptions();
   renderLobby();
+}
+function goBack() {
+  if (net.state !== 'off') return leaveOnline(); // in a match, or hosting one: back to host or join
+  if (phase === 'play') toLobby(); // (the phone dropped out of a match, and you've had enough of it)
+  else lobbyStep('pick');
 }
 
 {
@@ -4646,19 +5148,9 @@ function useMouse() {
   $('netCode').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') joinMatch($('netCode').value);
   });
-  $('netCancel').addEventListener('click', () => {
-    send({ t: 'mp-leave' });
-    netUi.open = false;
-    endOnline();
-  });
-  $('netLeave').addEventListener('click', () => {
-    send({ t: 'mp-leave' });
-    endOnline('You left the match');
-  });
-  $('netClose').addEventListener('click', () => {
-    netUi.open = false;
-    renderOnline();
-  });
+  $('netCancel').addEventListener('click', leaveOnline);
+  $('netLeave').addEventListener('click', leaveOnline);
+  $('netClose').addEventListener('click', () => toggleOnline(false));
   $('netList').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-join]');
     if (b) joinMatch(b.dataset.join);
@@ -4670,7 +5162,7 @@ function useMouse() {
     const selectIt = () => getSelection().selectAllChildren($('netShare'));
     if (!navigator.clipboard) return selectIt(); // a page on plain http (another desktop on your Wi-Fi)
     navigator.clipboard.writeText(text).then(() => {
-      btn.textContent = 'Copied ✓';
+      btn.textContent = 'Copied';
       clearTimeout(copiedTimer);
       copiedTimer = setTimeout(() => (btn.textContent = 'Copy link'), 1800);
     }, selectIt);
@@ -4686,10 +5178,21 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === 'Escape') e.target.blur(); // a name or code typed: keys aren't game keys
     return;
   }
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // (the browser's own)
+  if (coffeeOpen()) return e.key === 'Escape' ? closeCoffee() : undefined;
   const k = e.key.toLowerCase();
-  if (ASSIST[k]) {
-    setLevel(Number(k));
-    banner(`${train.on ? 'Ball machine' : 'CPU'}: ${assist.name}`, '', 800);
+  const at = document.activeElement;
+  if (screenNow === 'menu' && lobby.step === 'pick' && (k === 'arrowup' || k === 'arrowdown')) {
+    // up and down the three names (a TV's remote does this too)
+    const all = [...document.querySelectorAll('.foe')];
+    const i = all.includes(at) ? all.indexOf(at) + (k === 'arrowdown' ? 1 : -1) : all.findIndex((b) => b.dataset.who === lobby.who);
+    all[clamp(i, 0, all.length - 1)].focus();
+    e.preventDefault();
+  } else if (at?.closest?.('.seg') && (k === 'arrowleft' || k === 'arrowright')) {
+    (k === 'arrowright' ? at.nextElementSibling : at.previousElementSibling)?.focus();
+  } else if (ASSIST[k]) {
+    setLevel(k);
+    if (!vsPeer()) echo(`${train.on ? 'Ball machine' : 'Computer'}: ${assist.name}`);
   } else if (k === 'h') {
     setZone(HIT_ZONES[(HIT_ZONES.indexOf(zone) + 1) % HIT_ZONES.length]); // cycle: smaller, then back to Large
   } else if (k === '-' || k === '_') {
@@ -4699,11 +5202,11 @@ window.addEventListener('keydown', (e) => {
   } else if (k === 'l') {
     setVenue(VENUE_IDS[(VENUE_IDS.indexOf(venue.id) + 1) % VENUE_IDS.length]); // outdoor, indoor, round again
   } else if (k === 'v') {
-    view.mode = view.mode === 'pov' ? 'chase' : 'pov';
-    banner(view.mode === 'pov' ? 'First-person view' : 'Chase view', '', 800);
+    setCamera(view.mode === 'pov' ? 'chase' : 'pov');
   } else if (k === '[' || k === ']') {
     stepViewWidth(k === ']' ? 1 : -1);
   } else if (k === 'm') {
+    if (screenNow === 'menu' && lobby.step === 'pick') document.querySelector('.foe.on').click();
     useMouse();
   } else if (k === 'r') {
     if (ctrl.source !== 'none') newMatch();
@@ -4717,28 +5220,29 @@ window.addEventListener('keydown', (e) => {
     stepCourt(-1);
   } else if (k === 't') {
     // training (the ball machine) on or off
-    if (vsPeer()) toast('Leave the online match first');
-    else {
-      setTraining(!train.on);
-      if (phase !== 'play') banner(train.on ? 'Training' : 'Match', train.on ? 'A warm-up with the ball machine' : 'Against the computer', 1200);
-    }
+    if (vsPeer()) toast('Leave the online match first', 1600);
+    else if (screenNow === 'menu' && lobby.step === 'pick') $('pickTrain').click();
+    else setTraining(!train.on);
   } else if (k === 'n') {
     skipDrill();
   } else if (k === 'o') {
-    netUi.open = !netUi.open;
-    renderOnline();
-  } else if (k === 'escape' && netUi.open) {
-    netUi.open = false;
-    renderOnline();
+    if (screenNow === 'play') toggleOnline();
+  } else if (k === 'escape') {
+    if (screenNow === 'play' && netUi.open) toggleOnline(false);
+    else if (screenNow === 'play') openSettings(!settingsOpen());
+    else if (screenNow === 'menu' && phase === 'lobby' && net.state === 'off' && lobby.step !== 'pick') goBack();
   }
 });
+// (whether you're on the keyboard or the mouse: what a key does is there at once, with no movement)
+window.addEventListener('keydown', () => document.documentElement.classList.add('by-key'), true);
+window.addEventListener('pointerdown', () => document.documentElement.classList.remove('by-key'), true);
 
 // mouse wheel, playing with the mouse: up = a step in, down = a step back
 let wheelAt = 0;
 window.addEventListener(
   'wheel',
   (e) => {
-    if (ctrl.source !== 'mouse' || phase !== 'play' || (e.target instanceof Element && e.target.closest('#online'))) return;
+    if (ctrl.source !== 'mouse' || screenNow !== 'play' || (e.target instanceof Element && e.target.closest('.side-panel'))) return;
     const now = performance.now();
     if (now - wheelAt < 300 || Math.abs(e.deltaY) < 1) return;
     wheelAt = now;
@@ -4773,13 +5277,16 @@ function frame(now) {
     // no paddle readings for a while: the phone is away (asleep, or behind another app)
     if (ctrl.source === 'phone' && !pause.mine && performance.now() - ctrl.lastO > PHONE_QUIET * 1000) pauseMine('quiet');
     if (!paused()) {
-      if (train.on) trainTick();
+      // (in the settings, the next ball waits)
+      if (train.on) settingsOpen() || trainTick();
       else {
-        if (clock >= cpuServeAt) cpuServe();
+        if (clock >= cpuServeAt && !settingsOpen()) cpuServe();
         if (clock >= nextServeAt && !match.over) setupServe();
       }
     }
-    if (match.over && clock - match.overAt > 2.5 && ctrl.swingPeak > 9) newMatch();
+    if (clock >= resultAt) showResult();
+    // a hard swing plays again (of the phone: the mouse is on its way to a button)
+    if (screenNow === 'result' && ctrl.source === 'phone' && clock - match.overAt > 4 && ctrl.swingPeak > 9 && !coffeeOpen()) newMatch();
 
     acc += dt;
     const n = Math.floor(acc / DT);
@@ -4795,15 +5302,16 @@ function frame(now) {
       }
       _b1.set(ball.x, ball.y, ball.z);
       tryPlayerHit(_b0, _b1, _p0, _p1);
-      if (!vsPeer() && !train.on) updateCpu(DT);
+      if (!vsPeer() && !train.on && screenNow === 'play') updateCpu(DT);
     }
   }
 
-  if (vsPeer()) {
-    drawRemote(dt);
-    netTick(now);
-  } else if (train.on) drawMachine(dt);
+  const st = stageView();
+  if (st) drawStage(dt, st);
+  else if (vsPeer()) drawRemote(dt);
+  else if (train.on) drawMachine(dt);
   else drawCpu(dt);
+  if (vsPeer()) netTick(now);
   ballFix.multiplyScalar(Math.exp(-dt * 10));
   updateBallVisuals(dt);
   updateCamera(dt);
@@ -4822,7 +5330,13 @@ function frame(now) {
   // the shadow map is a second pass over the whole scene; on the middle tier every other frame is plenty
   if (renderer.shadowMap.enabled && !renderer.shadowMap.autoUpdate) renderer.shadowMap.needsUpdate = ++shadowTick % gfx.shadowEvery === 0;
   renderer.render(scene, camera);
+  // the court fades in once, when all of it is there (or if the scenery is slow to come)
+  if (!lit && (venue.board || clock > 2.5)) {
+    lit = true;
+    document.body.classList.add('lit');
+  }
 }
+let lit = false;
 
 // ---------------------------------------------------------------- start
 rigA = makeRig(1.75, 1, 0.7, CPU_PADDLE_SCALE);
@@ -4913,4 +5427,13 @@ window.__game = {
   machine,
   setTraining,
   DRILLS,
+  lobby,
+  stage,
+  stats,
+  toLobby,
+  finishTraining,
+  awardPoint,
+  get screen() {
+    return screenNow;
+  },
 };
