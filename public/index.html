@@ -2,456 +2,603 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Phone Pickleball</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Play · Phone Pickleball</title>
+  <meta name="description" content="Pick who's across the net, scan the code with your phone and swing. Open it on a computer or a smart TV." />
+  <meta name="theme-color" content="#0c3767" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Come and play me at pickleball" />
+  <meta property="og:description" content="Open this link on a computer or a smart TV. Your phone is the paddle." />
+  <meta property="og:image" content="https://pickleball.johntagudin.com/media/share.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='7' y='2' width='18' height='21' rx='8' fill='%23ff7a1a'/%3E%3Crect x='14' y='21' width='4' height='9' rx='2' fill='%23f6f3ea'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <!-- (not waited for: on your own computer the game also runs with no internet, in the fallbacks below) -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Special+Gothic+Expanded+One&family=Special+Gothic:wdth,wght@75..100,400..700&display=swap" media="print" onload="this.media='all'" />
   <style>
+    /* what the text is set in until the two typefaces arrive: made as wide as they are, so nothing jumps */
+    @font-face { font-family: "Display Fallback"; src: local("Arial Black"), local("Arial-Black"); size-adjust: 104.5%; ascent-override: 96.6%; descent-override: 28.7%; line-gap-override: 0%; }
+    @font-face { font-family: "Text Fallback"; src: local("Arial"), local("ArialMT"), local("Roboto"); size-adjust: 93.9%; ascent-override: 107.6%; descent-override: 31.9%; line-gap-override: 0%; }
+
+    /* The home page is the court; this page is the match on TV. The picture is always the live court, and what is
+       said over it is solid colour and big type: orange is you, purple is them, yellow is the ball (and the coffee).
+       Smart TVs run this too, so nothing here blurs, glows or has to be painted again while the game moves. */
     :root {
       --ink: #0b1d2a;
-      --paper: #f6f3ea;
-      --accent: #ff7a1a;
-      --cpu: #7b5cff;
-      --ok: #2bd47d;
-      --warn: #ffcc33;
+      --line: #f4f4f0;
+      --court: #1d5fa9;
+      --kitchen: #5693ca;
+      --orange: #ff7a1a;
+      --them: #6a48f2;
+      --ball: #e4ff2e;
+      --coffee: #ffdd00;
+      --good: #2bd47d;
+      --shade: 6, 32, 70;
+      --edge: max(clamp(20px, 5.4vw, 112px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+      --pad: max(16px, 2.6vmin); /* round the score and the rest in a match (a TV may crop its edges) */
+      --display: "Special Gothic Expanded One", "Display Fallback", "Arial Black", Arial, sans-serif;
+      --text: "Special Gothic", "Text Fallback", "Segoe UI", system-ui, sans-serif;
+      --out: cubic-bezier(0.23, 1, 0.32, 1);
+      --drawer: cubic-bezier(0.32, 0.72, 0, 1);
     }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d2b22; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--paper); }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { height: 100%; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+    @media (min-width: 1600px) { html { font-size: calc(100% + (min(100vw, 3200px) - 1600px) * 0.0094); } }
+    @media (min-width: 821px) and (max-height: 700px) { html { font-size: clamp(75%, 2.28vh, 100%); } } /* (a laptop's short window, a TV that calls itself 960 x 540) */
+    body { margin: 0; height: 100%; overflow: hidden; background: linear-gradient(180deg, #2f73b2, #1d5fa9 60%, #174f90); color: #fff; font: 400 1.125rem/1.45 var(--text); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+    body[data-venue="indoor"] { --shade: 13, 17, 23; background: #0d1117; }
     canvas { display: block; }
-
-    .panel { background: rgba(8, 20, 30, 0.82); border: 1px solid rgba(255,255,255,0.12); border-radius: 18px; backdrop-filter: blur(8px); }
-
-    /* Lean HUD: set by game.js on the cheap graphics tiers (a smart TV — see GFX_TIERS in game.js).
-       The blurred panels are the costly part, not the 3D: the browser re-filters everything behind
-       each one every frame, because the canvas under them never stops moving. The glows go too. */
-    html.lean .panel { backdrop-filter: none; background: rgba(8, 20, 30, 0.93); }
-    html.lean #score .dot, html.lean .pill.ok, html.lean #guide .ring, html.lean #guide .approach { box-shadow: none; }
-    html.lean #banner, html.lean #banner .smash, html.lean #toast, html.lean #guide .cue { text-shadow: 0 2px 6px rgba(0,0,0,0.85); }
-    html.lean #lobby { background: rgba(8, 20, 30, 0.93); }
-
-    #score {
-      position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
-      display: flex; align-items: center; gap: 22px; padding: 10px 26px; font-weight: 700; font-size: 22px; letter-spacing: 0.04em;
-    }
-    #score .side { display: flex; align-items: center; gap: 10px; }
-    #score .num { font-size: 40px; font-variant-numeric: tabular-nums; min-width: 1.2em; text-align: center; }
-    #score .you { color: var(--accent); }
-    #score .cpu { color: #b9a8ff; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #score .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); visibility: hidden; box-shadow: 0 0 10px var(--warn); }
-    #score .dot.on { visibility: visible; }
-    #score .to { font-size: 12px; opacity: 0.6; font-weight: 600; }
-    #score { transition: opacity 0.3s; }
-    #score.byBoard { opacity: 0; } /* the board in the scene shows the score (see watchBoard) */
-
-    #banner {
-      position: fixed; top: 34%; left: 50%; transform: translate(-50%, -50%);
-      font-size: 64px; font-weight: 900; letter-spacing: 0.02em; text-align: center; pointer-events: none;
-      text-shadow: 0 4px 30px rgba(0,0,0,0.6); opacity: 0; transition: opacity 0.25s;
-    }
-    #banner.show { opacity: 1; }
-    #banner small { display: block; font-size: 22px; font-weight: 600; opacity: 0.85; margin-top: 8px; }
-    #banner .smash { display: inline-block; font-size: 96px; font-style: italic; color: var(--accent); transform: rotate(-4deg); text-shadow: 0 0 34px rgba(255,122,26,0.75), 0 4px 30px rgba(0,0,0,0.6); }
-    /* their smash, coming at you: one smaller line up high, under the score and out of the ball's way */
-    #banner.theirs { top: max(14vh, 116px); white-space: nowrap; }
-    #banner.theirs .smash { font-size: 52px; }
-    #banner.theirs small { display: inline-block; margin: 0 0 0 12px; vertical-align: middle; }
-
-    /* where you wait on the court (steps move you), and a short note above it */
-    #court { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px 10px; font-size: 13px; font-weight: 700; }
-    #court .k { opacity: 0.6; font-weight: 600; margin-right: 6px; }
-    #court span[data-n] { padding: 4px 12px; border-radius: 8px; opacity: 0.5; }
-    #court span[data-n].on { background: var(--accent); color: var(--ink); opacity: 1; }
-    #court .hint { opacity: 0.5; font-weight: 600; font-size: 12px; margin-left: 8px; }
-    #toast { position: fixed; bottom: 62px; left: 50%; transform: translateX(-50%); font-size: 24px; font-weight: 800; white-space: nowrap; text-shadow: 0 2px 14px rgba(0,0,0,0.75); opacity: 0; transition: opacity 0.2s; pointer-events: none; }
-    #toast.show { opacity: 1; }
-
-    /* training: the drill, a dot for every ball of it, and the totals (where the score is in a match) */
-    #train { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); padding: 10px 24px 12px; text-align: center; min-width: 440px; max-width: 94vw; }
-    #train .tStep { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.6; }
-    #train b { display: block; font-size: 28px; line-height: 1.2; color: var(--ok); }
-    #train .tDots { display: flex; justify-content: center; gap: 7px; margin: 8px 0 7px; }
-    #train .tDots i { width: 14px; height: 14px; border-radius: 50%; background: rgba(255,255,255,0.16); }
-    #train .tDots i.target { background: var(--ok); }
-    #train .tDots i.in { background: var(--warn); }
-    #train .tDots i.miss { background: #ff6b6b; opacity: 0.75; }
-    #train .tDots i.now { background: transparent; border: 2px solid var(--paper); }
-    #train .tTip { font-size: 15px; opacity: 0.9; }
-    #train .tStats { font-size: 12px; opacity: 0.6; margin-top: 5px; font-variant-numeric: tabular-nums; }
-
-    #status {
-      position: fixed; left: 18px; top: 18px; padding: 8px 12px; font-size: 12px; line-height: 1.6; min-width: 200px;
-    }
-    #status .row { display: flex; justify-content: space-between; gap: 16px; }
-    #status .k { opacity: 0.6; }
-    .pill { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #777; }
-    .pill.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-
-    #help { position: fixed; right: 18px; top: 18px; padding: 8px 12px; font-size: 11px; opacity: 0.75; line-height: 1.8; }
-
-    /* hit guide: target ring + closing ring + countdown, placed over the contact spot by game.js */
-    /* will-change: the rings move every frame, so they get a layer of their own instead of making
-       the browser repaint the HUD around them */
-    #guide { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; --size: 64px; --g: #35e0ff; will-change: transform; }
-    #guide .ring, #guide .approach {
-      position: absolute; left: 0; top: 0; width: var(--size); height: var(--size);
-      margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); border-radius: 50%; box-sizing: border-box;
-    }
-    #guide .ring { border: 4px solid var(--g); box-shadow: 0 0 14px var(--g), inset 0 0 10px rgba(255,255,255,0.15); }
-    #guide .ring i { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--g); }
-    #guide .approach { border: 3px solid rgba(255,255,255,0.9); box-shadow: 0 0 8px rgba(0,0,0,0.35); }
-    #guide .cue {
-      position: absolute; left: 0; top: calc(var(--size) / -2 - 6px); transform: translate(-50%, -100%); white-space: nowrap;
-      font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--g);
-      text-shadow: 0 2px 12px rgba(0,0,0,0.8), 0 0 2px #000;
-    }
-    #guide.smash { --g: var(--accent); }
-    #guide.ready { --g: var(--ok); }
-    #guide.now { --g: #ffffff; }
-    #guide.now .cue { font-size: 40px; letter-spacing: 0.04em; }
-    #guide.serve .cue { font-size: 20px; }
-    #guide.out { --g: #ff7b7b; }
-    #guide.out .cue { font-size: 20px; top: 0; }
-    #guide.out .ring, #guide.out .approach, #guide.noapproach .approach { display: none; }
-    kbd { background: rgba(255,255,255,0.14); border-radius: 4px; padding: 1px 6px; font-family: inherit; }
-
-    /* the start screen, one thing at a time: who to play, then the code to scan */
-    #lobby {
-      position: fixed; inset: 0; overflow-y: auto; display: flex; padding: 22px;
-      background: radial-gradient(ellipse at center, rgba(8,20,30,0.8), rgba(8,20,30,0.95));
-    }
-    #lobby .lb { margin: auto; width: min(860px, 100%); display: flex; flex-direction: column; align-items: center; gap: 24px; }
-    #lobby .brand { font-size: 22px; font-weight: 800; letter-spacing: -0.01em; }
-    #lobby .brand span { color: var(--accent); }
-    /* how it works, and where you are in it */
-    #lobby .steps { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 8px; }
-    #lobby .steps li[data-s] { display: flex; align-items: center; gap: 8px; padding: 7px 16px 7px 9px; border-radius: 999px; background: rgba(255,255,255,0.07); color: rgba(246,243,234,0.5); font-size: 15px; font-weight: 700; transition: background 0.2s, color 0.2s; }
-    #lobby .steps svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
-    #lobby .steps li.done { color: var(--paper); }
-    #lobby .steps li.on { background: var(--accent); color: var(--ink); }
-    #lobby .steps .sep { width: 22px; height: 2px; border-radius: 1px; background: rgba(255,255,255,0.2); }
-    #lobby .lbNote { padding: 8px 18px; border-radius: 999px; background: rgba(255,204,51,0.14); color: var(--warn); font-size: 15px; font-weight: 700; }
-    #lobby h1 { margin: 0; font-size: 38px; line-height: 1.1; letter-spacing: -0.02em; text-align: center; }
-    #lobby .lbStep { display: none; width: 100%; }
-    #lobby[data-step="pick"] #stepPick,
-    #lobby[data-step="cpu"] #stepScan,
-    #lobby[data-step="train"] #stepScan,
-    #lobby[data-step="friend"] #stepFriend,
-    #lobby[data-step="friend"][data-net="hosting"] #stepScan,
-    #lobby[data-step="friend"][data-net="paired"] #stepScan { display: block; }
-
-    /* 1: three big choices */
-    #stepPick h1 { margin-bottom: 24px; }
-    .choices { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
-    .choice {
-      font: inherit; color: var(--paper); cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px;
-      padding: 28px 20px 26px; border-radius: 24px; border: 2px solid rgba(255,255,255,0.14); background: rgba(8,20,30,0.8);
-      transition: transform 0.12s, border-color 0.12s, background 0.12s;
-    }
-    .choice:hover, .choice:focus-visible { transform: translateY(-3px); border-color: var(--accent); background: rgba(16,38,58,0.95); outline: none; }
-    .choice svg { width: 128px; height: 104px; margin-bottom: 10px; color: #b9a8ff; }
-    .choice.friend svg { color: var(--accent); }
-    .choice.train svg { color: var(--ok); }
-    .choice .txt { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-    .choice b { font-size: 28px; }
-    .choice small { font-size: 16px; opacity: 0.65; }
-    .venuePick { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 26px; font-size: 18px; font-weight: 700; }
-    .venuePick .seg { padding: 4px; border-radius: 12px; }
-    .venuePick .seg button { font-size: 18px; padding: 10px 22px; border-radius: 9px; }
-
-    /* 2: the code to scan */
-    #stepScan .scan { display: flex; align-items: center; justify-content: center; gap: 34px; padding: 26px 32px; }
-    #qr { background: #fff; border-radius: 18px; padding: 12px; width: 260px; height: 260px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--ink); }
-    #qr svg { width: 100%; height: 100%; }
-    #lobby[data-step="friend"] #qr { width: 210px; height: 210px; }
-    .scanSide { display: flex; flex-direction: column; gap: 14px; max-width: 390px; }
-    .scanSide h2 { margin: 0; font-size: 32px; line-height: 1.15; display: flex; align-items: center; gap: 12px; }
-    .scanSide .tip { margin: 0; font-size: 15px; line-height: 1.45; opacity: 0.7; }
-    .scanSide .code { font-size: 14px; opacity: 0.85; }
-    .scanSide .code b { display: block; font-size: 30px; letter-spacing: 0.2em; color: var(--accent); }
-    .scanSide .url { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; opacity: 0.5; }
-    .num { display: none; flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: var(--ink); font-size: 18px; font-weight: 800; align-items: center; justify-content: center; }
-    #lobby[data-step="friend"] .num { display: inline-flex; }
-    .level { display: flex; align-items: center; gap: 10px; font-size: 14px; }
-    #lobby:not([data-step="cpu"]):not([data-step="train"]) .level { display: none; }
-    .seg { display: inline-flex; padding: 3px; border-radius: 10px; background: rgba(255,255,255,0.08); }
-    .seg button { font: inherit; font-size: 14px; font-weight: 700; border: 0; border-radius: 8px; padding: 6px 13px; background: transparent; color: var(--paper); cursor: pointer; }
-    .seg button.sel { background: var(--paper); color: var(--ink); }
-
-    /* 2: a friend: host or join, then send the link (once matched, only the phone is left to do) */
-    #stepFriend h1 { display: flex; align-items: center; justify-content: center; gap: 12px; }
-    #lobby[data-net="paired"] #friendSlot { display: none; }
-
-    /* back (or leave the match), and the mouse */
-    #lobby .lbFoot { display: flex; justify-content: space-between; width: 100%; }
-    .linkBtn { font: inherit; font-size: 15px; border: 0; padding: 6px 2px; background: none; color: var(--paper); opacity: 0.7; cursor: pointer; }
-    .linkBtn:hover { opacity: 1; text-decoration: underline; }
-    #lobby[data-step="pick"] #lobbyBack,
-    #lobby[data-step="pick"] #useMouse, #lobby[data-step="friend"][data-net="off"] #useMouse { visibility: hidden; }
-
-    /* while the start screen shows, nothing else is on screen */
-    body:has(#lobby:not(.hidden)) :is(#status, #help, #banner, #guide, #toast, #score, #train, #court) { display: none; }
-
-    @media (max-width: 760px) {
-      #lobby h1 { font-size: 30px; }
-      .choices { grid-template-columns: 1fr; }
-      .choice { flex-direction: row; gap: 16px; padding: 18px 20px; text-align: left; }
-      .choice svg { width: 76px; height: 62px; margin: 0; flex: none; }
-      .choice .txt { align-items: flex-start; }
-      #stepScan .scan { flex-direction: column; text-align: center; padding: 22px; }
-      .scanSide { align-items: center; }
-      #lobby .steps li[data-s] { padding: 6px 12px 6px 7px; font-size: 13px; }
-      #lobby .steps svg { width: 24px; height: 24px; }
-    }
-
-    #setup {
-      position: fixed; top: 110px; left: 50%; transform: translateX(-50%); padding: 18px 28px; text-align: center; max-width: 640px;
-    }
-    #setup h2 { margin: 0 0 6px; font-size: 26px; }
-    #setup p { margin: 0; opacity: 0.85; font-size: 16px; line-height: 1.5; }
-    #setup .bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.15); margin-top: 14px; overflow: hidden; }
-    #setup .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
-
-    /* online match: in the start screen's "A friend" step (.docked), at the side during a match (O) */
-    #online { position: fixed; right: 18px; top: 140px; width: 360px; padding: 14px 16px 16px; font-size: 14px; }
-    #online.docked { position: static; width: 100%; margin-top: 22px; padding: 24px 28px; font-size: 15px; }
-    #online .olHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-    #online .olHead b { font-size: 17px; color: var(--accent); }
-    #online.docked .olHead { display: none; }
-    #online .olClose { background: transparent; color: var(--paper); font-size: 20px; line-height: 1; padding: 0 4px; opacity: 0.7; }
-    #online .olBody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-    #online.docked .olBody { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 34px; }
-    #online.docked .olBody:has(.olSide.hidden) { grid-template-columns: minmax(0, 1fr); }
-    #online input { font: inherit; background: rgba(255,255,255,0.1); color: var(--paper); border: 1px solid rgba(255,255,255,0.22); border-radius: 10px; padding: 9px 12px; outline: none; }
-    #online input:focus { border-color: var(--accent); }
-    #online button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 9px 16px; background: var(--accent); color: var(--ink); cursor: pointer; white-space: nowrap; }
-    #online button.ghost { background: rgba(255,255,255,0.13); color: var(--paper); }
-    #online button:hover { filter: brightness(1.1); }
-    #online .olBig { width: 100%; font-size: 20px; padding: 15px; border-radius: 14px; }
-    #online .olOr { margin: 14px 0 8px; font-size: 13px; opacity: 0.6; text-align: center; }
-    #online .olRow { display: flex; align-items: center; gap: 8px; }
-    #online .olRow input { flex: 1; min-width: 0; }
-    #netCode { text-transform: uppercase; letter-spacing: 0.2em; text-align: center; }
-    #netShare { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.08); font-family: ui-monospace, Consolas, monospace; font-size: 14px; user-select: all; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #online .olWait { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
-    #online #netPaired .olWait { margin-top: 0; }
-    .spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.25); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    #netHostId { color: var(--accent); letter-spacing: 0.15em; }
-    #netPeer { color: #b9a8ff; }
-    #netPing { opacity: 0.6; font-size: 13px; }
-    #online .olMsg { margin-top: 10px; font-size: 13px; opacity: 0.85; line-height: 1.4; }
-    #online .olMsg:empty { display: none; }
-    #online .olMsg.err { color: var(--warn); opacity: 1; }
-    #online .olName { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 13px; }
-    #online .olName input { flex: 1; min-width: 0; padding: 7px 10px; }
-    #online .olSide .k { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.6; margin: 0 0 4px; }
-    #netList { list-style: none; margin: 0; padding: 0; max-height: 128px; overflow-y: auto; }
-    #netList li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid rgba(255,255,255,0.08); }
-    #netList li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #netList li.none { opacity: 0.6; font-size: 13px; border: 0; }
-    #netList button { padding: 5px 14px; }
-
+    body > canvas { opacity: 0; transition: opacity 0.5s ease-out; }
+    body.lit > canvas { opacity: 1; }
+    h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
+    ul { list-style: none; }
+    a { color: inherit; }
+    button, input { font: inherit; color: inherit; }
+    button { background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
+    ::selection { background: var(--ball); color: var(--ink); }
+    h1, h2, h3, .name { font-family: var(--display); font-weight: 400; letter-spacing: -0.02em; line-height: 1; }
+    h1 { font-size: clamp(2.1rem, min(5.2vw, 9.8vh), 7rem); text-wrap: balance; overflow-wrap: break-word; }
+    b { font-weight: 650; }
+    :focus-visible { outline: 3px solid #fff; outline-offset: 4px; border-radius: 6px; }
+    [tabindex="-1"]:focus { outline: 0; } /* (a heading, when the step it's in comes up) */
     .hidden { display: none !important; }
+
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.6em; min-height: 3.5rem; padding: 0 1.5em; border-radius: 0.875rem; font-weight: 650; font-size: 1.1875rem; line-height: 1; letter-spacing: -0.005em; text-decoration: none; white-space: nowrap; transition: transform 0.16s var(--out), background-color 0.16s ease-out; }
+    .btn:active, .bmc:active, .hudBtn:active { transform: scale(0.97); }
+    .btn:focus-visible { border-radius: 0.875rem; }
+    .btn-play { background: var(--orange); color: var(--ink); }
+    .btn-white { background: #fff; color: var(--ink); }
+    .txt { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 0.22em; text-decoration-color: rgba(255, 255, 255, 0.55); }
+    /* Buy Me a Coffee's own button, a picture from their site */
+    .bmc { display: inline-block; flex: none; border-radius: 0.75rem; text-decoration: none; transition: transform 0.16s var(--out); }
+    .bmc img { display: block; width: auto; height: 2.875rem; }
+    .bmc:focus-visible { border-radius: 0.75rem; }
+    .bmc.plain img { display: none; } /* (their picture didn't come: no internet, or an ad blocker. The same button, in our own type) */
+    .bmc.plain::after { content: "Buy me a coffee"; display: grid; place-items: center; height: 2.875rem; padding: 0 1.15em; border-radius: 0.65rem; background: var(--coffee); color: #000; font-weight: 650; font-size: 1.125rem; line-height: 1; white-space: nowrap; }
+    kbd { display: inline-grid; place-items: center; min-width: 1.75em; height: 1.75em; padding: 0 0.45em; border-radius: 0.4em; background: rgba(255, 255, 255, 0.15); font: 600 0.8125rem/1 var(--text); }
+    @media (hover: hover) and (pointer: fine) {
+      .btn-play:hover { background: #ff9140; }
+      .btn-white:hover { background: #dfeaf5; }
+      .txt:hover { text-decoration-color: currentColor; }
+      .bmc:hover img { filter: brightness(1.07); }
+    }
+
+    /* one of a few: the white piece slides to the one you pick */
+    .seg { --n: 3; --i: 0; position: relative; display: inline-grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); padding: 4px; border-radius: 0.875rem; background: var(--ink); }
+    .seg::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / var(--n)); border-radius: 0.65rem; background: #fff; transform: translateX(calc(var(--i) * 100%)); transition: transform 0.22s var(--out); }
+    .seg button { position: relative; min-height: 2.75rem; padding: 0 1.1em; border-radius: 0.65rem; font-weight: 650; font-size: 1.0625rem; line-height: 1; white-space: nowrap; transition: color 0.16s ease-out; }
+    .seg button[aria-pressed="true"] { color: var(--ink); }
+    .seg button:focus-visible { outline-offset: -1px; border-radius: 0.65rem; }
+    .by-key .seg::before, .by-key .seg button { transition: none; } /* (picked with a key: there at once) */
+
+    /* ---- the words on the left, the court on the right: the start screen, setting up, and after a match */
+    #lobby, #result { position: fixed; top: 0; left: 0; width: 100%; height: 100%; overflow-x: hidden; overflow-y: auto; display: flex; flex-direction: column; }
+    #lobby::before, #result::before, #setup::before, #onPhone::before { content: ""; position: fixed; z-index: -1; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(180deg, rgba(var(--shade), 0.78) 0%, rgba(var(--shade), 0) 24%), linear-gradient(90deg, rgba(var(--shade), 0.93) 0%, rgba(var(--shade), 0.84) 30%, rgba(var(--shade), 0) 66%); }
+    .bar { position: relative; z-index: 3; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: clamp(14px, 2.6vh, 28px) var(--edge) 0; padding-top: max(clamp(14px, 2.6vh, 28px), env(safe-area-inset-top, 0px)); }
+    .brand { font: 400 clamp(1.05rem, 1.5vw, 1.4rem)/1 var(--display); letter-spacing: -0.02em; text-decoration: none; white-space: nowrap; padding: 12px 0; }
+    .words { position: relative; z-index: 2; flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; width: min(54vw, 60rem); padding: clamp(12px, 2.4vh, 28px) 0 clamp(20px, 4.6vh, 48px) var(--edge); }
+    .lead { font-size: clamp(1.125rem, min(1.6vw, 2.9vh), 1.5rem); line-height: 1.4; max-width: 27em; margin-top: 0.85em; text-wrap: pretty; }
+    .lead + .lead { margin-top: 0.5em; }
+    .step { display: none; animation: arrive 0.32s var(--out); }
+    @keyframes arrive { from { opacity: 0; transform: translateY(10px); } }
+    #lobby[data-step="pick"] #stepPick, #lobby[data-step="cpu"] #stepScan, #lobby[data-step="train"] #stepScan, #lobby[data-step="friend"] #stepFriend { display: block; }
+    /* why you are back at the code: the phone dropped out */
+    #lobbyNote { align-self: flex-start; margin-bottom: clamp(16px, 3vh, 28px); padding: 0.7em 1em; border-radius: 0.75rem; background: #fff; color: var(--ink); font-weight: 600; line-height: 1.3; }
+
+    /* 1: who's across the net. Point at one and they come up to it (see "across the net" in game.js) */
+    .foes { margin-top: clamp(12px, 3vh, 34px); }
+    .foe { display: block; width: calc(100% + 1.5rem); margin: 0 -0.75rem; padding: clamp(7px, 1.35vh, 16px) 0.75rem; text-align: left; }
+    .foe .name { position: relative; display: inline-block; font-size: clamp(1.6rem, min(3.5vw, 6.3vh), 4.4rem); line-height: 1.04; color: rgba(255, 255, 255, 0.78); transition: transform 0.32s var(--out), color 0.2s ease-out; }
+    .foe .name::before { content: ""; position: absolute; top: 0.19em; left: -0.98em; width: 0.76em; height: 0.76em; background: url(/media/cup-ball.webp) 47.3% 32.6% / 385%; opacity: 0; transform: translateX(-45%) rotate(-100deg); transition: transform 0.32s var(--out), opacity 0.16s ease-out; }
+    .foe.on .name { color: #fff; transform: translateX(0.98em); }
+    .foe.on .name::before { opacity: 1; transform: none; }
+    .foe:active .name { opacity: 0.7; }
+    .foe .what { display: block; margin-top: 0.35em; font-size: clamp(1.0625rem, min(1.3vw, 2.4vh), 1.3125rem); line-height: 1.35; max-width: 25em; color: #d3dee8; text-wrap: pretty; }
+    .foe:focus-visible { outline-offset: -1px; border-radius: 0.875rem; }
+    .courtPick { position: absolute; z-index: 2; right: 102px; bottom: 21px; display: none; } /* (beside Buy Me a Coffee's round button) */
+    #lobby[data-step="pick"] .courtPick { display: block; }
+
+    /* 2: the code, on the face of your paddle */
+    .paddle { --mm: min(0.253vh, 0.163vw); position: fixed; z-index: 1; display: none; top: 12.6vh; left: 74%; width: calc(var(--mm) * 210); height: calc(var(--mm) * 430); margin-left: calc(var(--mm) * -105); transform: rotate(3.5deg); transform-origin: 50% 100%; color: var(--ink); animation: raise 0.5s var(--drawer); }
+    @keyframes raise { from { transform: translateY(70%) rotate(16deg); } }
+    #lobby[data-step="cpu"] .paddle, #lobby[data-step="train"] .paddle, #lobby[data-step="friend"][data-net="hosting"] .paddle, #lobby[data-step="friend"][data-net="paired"] .paddle { display: block; }
+    #lobby[data-hand]:not([data-hand="none"]) .paddle { display: none; } /* (your paddle is here already) */
+    .paddle > svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 calc(var(--mm) * 14) calc(var(--mm) * 16) rgba(4, 18, 40, 0.42)); }
+    html.lean .paddle > svg { filter: none; }
+    #qr { position: absolute; left: calc(var(--mm) * 31); top: calc(var(--mm) * 27); width: calc(var(--mm) * 148); height: calc(var(--mm) * 148); }
+    #qr svg { display: block; width: 100%; height: 100%; }
+    #roomCode { position: absolute; left: 0; top: calc(var(--mm) * 181); width: 100%; text-align: center; font: 400 calc(var(--mm) * 34)/1 var(--display); letter-spacing: 0.1em; text-indent: 0.1em; }
+    #lobby[data-link="down"] #qr, #lobby[data-link="down"] #roomCode { opacity: 0.12; }
+    .typed { max-width: 31em; margin-top: 1.1em; font-size: 1.0625rem; line-height: 1.4; color: #d3dee8; text-wrap: pretty; }
+    .typed b { color: #fff; font-weight: 600; overflow-wrap: anywhere; }
+    .level { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.1rem; margin-top: clamp(20px, 3.6vh, 36px); font-weight: 600; }
+    .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.75rem; margin-top: clamp(20px, 3.6vh, 36px); }
+    #lobby[data-step="pick"] .foot { display: none; }
+    #lobby[data-step="friend"][data-net="off"] #useMouse, #lobby[data-hand]:not([data-hand="none"]) #useMouse { display: none; }
+    .back { display: inline-flex; align-items: center; gap: 0.5em; font-weight: 600; min-height: 2.75rem; }
+    .back svg { width: 1.1em; height: 1.1em; }
+
+    /* a friend: send them a link, or join theirs (in the start screen, and at the side in a match: O) */
+    #online .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+    #online input { height: 3.5rem; min-width: 0; padding: 0 1rem; border: 0; border-radius: 0.875rem; background: #fff; color: var(--ink); font-weight: 600; font-size: 1.1875rem; }
+    #online input::placeholder { color: rgba(11, 29, 42, 0.36); }
+    #netIdle .row { margin-top: clamp(18px, 3.2vh, 32px); }
+    #netIdle label { font-weight: 600; }
+    #netCode { width: 8.2em; text-transform: uppercase; letter-spacing: 0.14em; text-align: center; }
+    #netListWrap { margin-top: clamp(18px, 3.2vh, 32px); max-width: 30rem; }
+    #netListWrap h3 { font: 600 1.125rem/1.3 var(--text); letter-spacing: 0; }
+    #netList { margin-top: 0.4rem; max-height: 10.6rem; overflow-y: auto; }
+    #netList li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.4rem 0; }
+    #netList li + li { border-top: 1px solid rgba(255, 255, 255, 0.2); }
+    #netList li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #netList .btn { min-height: 2.5rem; font-size: 1.0625rem; padding: 0 1.1em; border-radius: 0.65rem; }
+    #netShare { flex: 1 1 15rem; min-width: 0; height: 3.5rem; padding: 0 1rem; border-radius: 0.875rem; background: #fff; color: var(--ink); font-weight: 600; font-size: 1.125rem; line-height: 3.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
+    #netHosting .row { margin-top: clamp(16px, 2.8vh, 28px); max-width: 36rem; }
+    .waiting { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; margin-top: 1rem; }
+    .spin { flex: none; width: 1.1em; height: 1.1em; border-radius: 50%; border: 3px solid rgba(255, 255, 255, 0.3); border-top-color: #fff; animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #netHostId { letter-spacing: 0.08em; }
+    #netMsg { margin-top: 0.9rem; min-height: 1.45em; }
+    #netMsg:empty { display: none; }
+    #netMsg.err { align-self: flex-start; display: inline-block; padding: 0.55em 0.85em; border-radius: 0.65rem; background: #fff; color: var(--ink); font-weight: 600; line-height: 1.3; }
+    .myName { display: flex; align-items: center; gap: 0.75rem; margin-top: clamp(14px, 2.4vh, 24px); font-weight: 600; }
+    .myName input { width: 14rem; height: 2.75rem !important; font-size: 1.0625rem !important; border-radius: 0.65rem !important; }
+    #netWarm { display: none; margin-top: 1.1rem; }
+    #lobby[data-net="hosting"][data-hand]:not([data-hand="none"]) #netWarm { display: inline-flex; }
+
+    /* ---- setting up the phone */
+    #setup { position: fixed; z-index: 2; left: 0; top: 0; width: min(46vw, 46rem); height: 100%; padding: 4vh 0 4vh var(--edge); display: flex; flex-direction: column; justify-content: center; } /* (no transform on it: its shade is fixed to the screen) */
+    #setup h2 { font-size: clamp(2.1rem, min(5vw, 9.4vh), 6.6rem); text-wrap: balance; }
+    #setup p { margin-top: 0.7em; font-size: clamp(1.25rem, min(1.9vw, 3.4vh), 1.9rem); line-height: 1.35; max-width: 19em; text-wrap: pretty; }
+    #setup .track { flex: none; height: 0.9rem; margin-top: 1.6rem; max-width: 26rem; border-radius: 0.45rem; background: rgba(255, 255, 255, 0.24); overflow: hidden; }
+    #setup .track i { display: block; height: 100%; background: var(--orange); transform: scaleX(0); transform-origin: 0 50%; transition: transform 0.15s linear; }
+
+    /* ---- in a match */
+    body:not([data-screen="play"]) .hud { display: none !important; }
+    /* the score, up in the corner as on TV. It steps aside while the board in the scene shows it (see watchBoard) */
+    #score { position: fixed; top: var(--pad); left: var(--pad); overflow: hidden; border-radius: 0.75rem; background: var(--ink); font-weight: 650; font-size: clamp(1.125rem, 1.35vw, 1.5rem); line-height: 1; transition: opacity 0.2s ease-out; }
+    #score.byBoard { opacity: 0; }
+    #score .side { display: grid; grid-template-columns: 2.1em minmax(4.2em, auto) 2.9em; align-items: center; height: 2.35em; }
+    #score .side + .side { border-top: 2px solid rgba(255, 255, 255, 0.16); }
+    #score .srv { justify-self: center; width: 0.72em; height: 0.72em; border-radius: 50%; background: var(--ball); visibility: hidden; }
+    #score .srv.on { visibility: visible; }
+    #score .who { max-width: 11em; padding-right: 1em; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pts { position: relative; align-self: stretch; overflow: hidden; background: var(--orange); color: var(--ink); font: 400 1.5em/1 var(--display); letter-spacing: -0.02em; }
+    .pts span { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: grid; place-items: center; }
+    .them .pts { background: var(--them); color: #fff; }
+
+    /* the warm-up, in the same corner: the drill, a dot for every ball of it, and how it's going */
+    #train { position: fixed; top: var(--pad); left: var(--pad); width: min(23rem, 46vw); padding: 1.05rem 1.2rem 1.1rem; border-radius: 0.75rem; background: var(--ink); line-height: 1.3; }
+    #train .which { font-size: 1.0625rem; color: #c3d0dc; }
+    #train h2 { margin-top: 0.12em; font-size: clamp(1.5rem, 2.1vw, 2.3rem); }
+    #trDots { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.8rem 0 0.75rem; }
+    #trDots i { width: 1.05rem; height: 1.05rem; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.36); }
+    #trDots i.now { border-color: #fff; background: rgba(255, 255, 255, 0.3); }
+    #trDots i.target { border: 0; background: radial-gradient(circle, var(--ink) 0 21%, var(--good) 25%); }
+    #trDots i.in { border: 0; background: #ffcc33; }
+    #trDots i.miss { border-color: #ff6b6b; transform: scale(0.62); background: #ff6b6b; }
+    #trStats { margin-top: 0.55rem; font-size: 1rem; color: #c3d0dc; font-variant-numeric: tabular-nums; }
+
+    /* what the umpire calls: in the colour of whoever won the point */
+    #banner { position: fixed; z-index: 3; top: 33%; left: 50%; display: grid; justify-items: center; width: max-content; max-width: 94vw; text-align: center; pointer-events: none; opacity: 0; visibility: hidden; transform: translate(-50%, -50%) translateY(10px); transition: opacity 0.12s ease-out, transform 0.12s ease-out, visibility 0s 0.12s; }
+    #banner.show { opacity: 1; visibility: visible; transform: translate(-50%, -50%); transition: opacity 0.14s ease-out, transform 0.2s var(--out), visibility 0s; }
+    #banner b { padding: 0.17em 0.42em 0.23em; border-radius: 0.17em; background: #fff; color: var(--ink); font: 400 clamp(2.3rem, min(5vw, 9.4vh), 6rem)/1.02 var(--display); letter-spacing: -0.02em; }
+    #banner small { margin-top: 0.42em; padding: 0.42em 0.85em 0.48em; border-radius: 0.5em; background: var(--ink); font: 600 clamp(1.125rem, min(1.7vw, 3.2vh), 1.9rem)/1.3 var(--text); max-width: 34em; text-wrap: balance; }
+    #banner[data-tone="you"] b { background: var(--orange); }
+    #banner[data-tone="them"] b { background: var(--them); color: #fff; }
+    #banner.smash b { font-size: clamp(3.2rem, min(8vw, 15vh), 10rem); transform: rotate(-4deg); }
+    /* their smash, coming at you: smaller and up high, out of the ball's way */
+    #banner.theirs { top: 13vh; grid-auto-flow: column; align-items: center; column-gap: 0.7rem; }
+    #banner.theirs b { font-size: clamp(1.9rem, min(3.8vw, 7vh), 4.6rem); }
+    #banner.theirs small { margin: 0; }
+
+    #toast { position: fixed; z-index: 3; bottom: calc(var(--pad) + 0.25rem); left: 50%; width: max-content; max-width: 92vw; padding: 0.62em 0.95em 0.68em; border-radius: 0.6em; background: var(--ink); font-weight: 650; font-size: clamp(1.1875rem, min(1.6vw, 3vh), 1.75rem); line-height: 1.25; text-align: center; pointer-events: none; opacity: 0; visibility: hidden; transform: translate(-50%, 8px); transition: opacity 0.12s ease-out, transform 0.12s ease-out, visibility 0s 0.12s; }
+    #toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity 0.14s ease-out, transform 0.18s var(--out), visibility 0s; }
+    #toast small { display: block; margin-top: 0.15em; font-weight: 400; font-size: 0.8em; color: #c3d0dc; }
+
+    /* where you wait on the court (steps move you), and how hard you last hit it */
+    #court { position: fixed; bottom: var(--pad); left: var(--pad); display: flex; align-items: center; gap: 0.95rem; padding: 0.7rem 1.1rem 0.7rem 0.7rem; border-radius: 0.75rem; background: var(--ink); font-size: clamp(1.0625rem, 1.25vw, 1.375rem); line-height: 1.25; }
+    #court .map { position: relative; flex: none; width: 3.6em; height: 4.2em; border: 2px solid var(--line); border-top: 5px solid var(--line); background: var(--court); }
+    #court .map::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 31.8%; background: var(--kitchen); border-bottom: 2px solid var(--line); }
+    #court .map::after { content: ""; position: absolute; top: 31.8%; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: var(--line); }
+    #court .map i { position: absolute; z-index: 1; left: 0; top: 0; width: 100%; height: 100%; transform: translateY(83%); transition: transform 0.2s var(--out); }
+    #court .map i::before { content: ""; position: absolute; left: 50%; top: 0; width: 1.05em; height: 1.05em; margin: -0.525em; border-radius: 50%; border: 2px solid #fff; background: var(--orange); }
+    #court[data-at="1"] .map i { transform: translateY(61%); }
+    #court[data-at="2"] .map i { transform: translateY(41%); }
+    #court b { display: block; }
+    #court .hint, #court .hit { display: block; color: #c3d0dc; font-size: 0.9em; }
+    #court .hint { max-width: 13em; }
+    #court .hit { font-variant-numeric: tabular-nums; }
+
+    /* the hit guide: a ring where your paddle should meet the ball, and one closing in on it (placed by game.js).
+       (will-change: the rings move every frame, so they get a layer of their own) */
+    #guide { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; --size: 64px; --g: #35e0ff; will-change: transform; }
+    #guide .ring, #guide .approach { position: absolute; left: 0; top: 0; width: var(--size); height: var(--size); margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); border-radius: 50%; }
+    #guide .ring { border: 5px solid var(--g); outline: 2px solid rgba(11, 29, 42, 0.5); outline-offset: 0; }
+    #guide .ring i { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--g); }
+    #guide .approach { border: 3px solid #fff; }
+    #guide .cue { position: absolute; left: var(--side, 0); top: calc(var(--size) / -2 - 10px); transform: translate(-50%, -100%); padding: 0.22em 0.5em 0.28em; border-radius: 0.4em; background: var(--ink); color: #fff; font-weight: 650; font-size: 1.5rem; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #guide .cue:empty { display: none; }
+    #guide.smash { --g: var(--orange); }
+    #guide.ready { --g: var(--good); }
+    #guide.ready .ring { background: rgba(43, 212, 125, 0.34); }
+    #guide.now { --g: #fff; }
+    #guide.now .cue { background: #fff; color: var(--ink); font: 400 2.1rem/1 var(--display); letter-spacing: -0.01em; }
+    #guide.now.smash .cue { background: var(--orange); }
+    #guide.serve .cue { font-size: 1.3rem; }
+    #guide.out .cue { top: 0; font-size: 1.3rem; background: #fff; color: var(--ink); }
+    #guide.out .ring, #guide.out .approach, #guide.noapproach .approach { display: none; }
+
+    /* ---- the settings (Esc), and the online panel (O), at the right */
+    .hudBtn { position: fixed; z-index: 4; top: var(--pad); right: var(--pad); display: grid; place-items: center; width: 3rem; height: 3rem; border-radius: 0.75rem; background: var(--ink); transition: transform 0.16s var(--out), background-color 0.16s ease-out; }
+    .hudBtn svg { width: 1.5rem; height: 1.5rem; }
+    .hudBtn:focus-visible { border-radius: 0.75rem; }
+    .panel .hudBtn { visibility: hidden; } /* (behind the panel) */
+    .side-panel { position: fixed; z-index: 5; top: var(--pad); right: var(--pad); width: min(31rem, 100vw - 2 * var(--pad)); max-height: calc(100% - 2 * var(--pad)); overflow-y: auto; padding: 1.2rem 1.35rem 1.35rem; border-radius: 1rem; background: var(--ink); line-height: 1.35; font-size: 1.0625rem; transform-origin: calc(100% - 1.5rem) 1.5rem; animation: open 0.18s var(--out); }
+    @keyframes open { from { opacity: 0; transform: scale(0.96); } }
+    .by-key .side-panel { animation: none; }
+    .panelHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.9rem; }
+    .panelHead h2 { font-size: 1.5rem; }
+    .x { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; margin: -0.5rem -0.6rem -0.5rem 0; border-radius: 0.65rem; }
+    .x svg { width: 1.1rem; height: 1.1rem; }
+    .opt { display: grid; grid-template-columns: 7.6rem minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; padding: 0.16rem 0; }
+    .opt .seg { display: grid; background: rgba(255, 255, 255, 0.12); }
+    .opt .seg button { min-height: 2.25rem; padding: 0 0.3em; font-size: 1rem; }
+    .opt .keys { display: flex; gap: 0.25rem; min-width: 3.3rem; justify-content: flex-end; }
+    .acts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+    .acts .btn { min-height: 2.75rem; padding: 0 0.95em; font-size: 1.0625rem; border-radius: 0.7rem; background: rgba(255, 255, 255, 0.12); }
+    #info { margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid rgba(255, 255, 255, 0.2); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.18rem 1.1rem; color: #c3d0dc; font-size: 1rem; font-variant-numeric: tabular-nums; }
+    #info dd { color: #fff; }
+    .thanks { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid rgba(255, 255, 255, 0.2); }
+    .thanks p { line-height: 1.3; }
+    @media (hover: hover) and (pointer: fine) { .hudBtn:hover { background: #1b3a51; } .x:hover, .acts .btn:hover { background: rgba(255, 255, 255, 0.22); } }
+    #online.side-panel .lead { font-size: 1.0625rem; margin-top: 0; }
+    #online.side-panel .btn { min-height: 2.75rem; font-size: 1.0625rem; border-radius: 0.7rem; }
+    #online.side-panel input, #online.side-panel #netShare { height: 2.75rem; line-height: 2.75rem; font-size: 1.0625rem; border-radius: 0.7rem; }
+    #online.side-panel #netPing:not(:empty)::before { content: ", "; }
+    #online.docked .panelHead, #online.docked .inPanel, #online.docked #netCancel, #online.docked #netLeave { display: none; } /* (the start screen says it itself) */
+
+    /* ---- after a match: you meet at the net */
+    #result .words { flex: 1 0 auto; padding-bottom: clamp(14px, 3vh, 36px); }
+    #result .said { animation: arrive 0.4s var(--out); }
+    #result h1 { --w: 8; --l: 1; font-size: clamp(1.8rem, min(6.4vw, 11.6vh, 17vh / var(--l), 47vw / (var(--w) * 0.72)), 9rem); } /* (--l: its lines, --w: letters in the longer one) */
+    .final { display: flex; align-items: flex-end; gap: clamp(8px, 0.9vw, 18px); margin-top: clamp(12px, 2.6vh, 28px); }
+    .final span { display: grid; grid-template-rows: auto 1fr; }
+    .final small { font-size: 1.125rem; line-height: 1.3; font-weight: 600; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .final b { margin-top: 0.12em; min-width: 1.62em; padding: 0.1em 0.24em 0.15em; border-radius: 0.14em; background: var(--orange); color: var(--ink); font: 400 clamp(2.8rem, min(6vw, 11vh), 8rem)/1 var(--display); letter-spacing: -0.03em; text-align: center; }
+    .final .them b { background: var(--them); color: #fff; }
+    .facts { display: flex; flex-wrap: wrap; gap: 0.7rem clamp(20px, 2.6vw, 48px); margin-top: clamp(14px, 2.8vh, 30px); }
+    .facts dt { font-size: 1.0625rem; color: #d3dee8; }
+    .facts dd { font: 400 clamp(1.25rem, 1.75vw, 1.9rem)/1.2 var(--display); letter-spacing: -0.02em; }
+    .go { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: clamp(16px, 3.2vh, 34px); }
+    .also { font-size: 1.0625rem; color: #d3dee8; }
+    /* and somebody buys the coffee */
+    .treat { position: relative; z-index: 2; flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: clamp(18px, 3.4vw, 72px); padding: clamp(18px, 3.4vh, 40px) max(var(--edge), 118px) clamp(18px, 3.4vh, 40px) var(--edge); background: var(--coffee); color: var(--ink); animation: rise 0.55s 0.45s var(--drawer) backwards; }
+    @keyframes rise { from { transform: translateY(101%); } }
+    .treat h2 { font-size: clamp(1.55rem, min(3.2vw, 5.8vh), 4rem); }
+    .treat p { margin-top: 0.5em; font-size: clamp(1.0625rem, min(1.4vw, 2.5vh), 1.4rem); line-height: 1.36; max-width: 29em; text-wrap: pretty; }
+    .treat .bmc { padding: 0.45rem; border-radius: 1.2rem; background: var(--ink); } /* (their yellow is the band's own: a dark frame sets it off) */
+    .treat .bmc img { height: clamp(3.4rem, 8vh, 4.75rem); }
+    .treat .bmc:focus-visible { border-radius: 1.2rem; }
+    .treat .bmc.plain::after { height: clamp(3.4rem, 8vh, 4.75rem); padding: 0 1.3em; border-radius: 0.8rem; font-size: clamp(1.25rem, 2.9vh, 1.75rem); }
+    .treat :focus-visible { outline-color: var(--ink); }
+    .scanTip { display: flex; align-items: center; gap: 0.8rem; font-size: 1.0625rem; line-height: 1.3; }
+    .scanTip svg { flex: none; width: clamp(5.6rem, 15vh, 8.6rem); height: auto; padding: 0.35rem; border-radius: 0.5rem; background: #fff; }
+    .scanTip span { max-width: 6.2em; }
+
+    /* Buy Me a Coffee's round button: on the start screen and after a match, never over a rally */
+    body[data-screen="result"] #bmc-wbtn:focus-visible { outline-color: var(--ink); }
+    body[data-screen="play"] #bmc-wbtn, body[data-screen="play"] #bmc-iframe, body[data-screen="setup"] #bmc-wbtn, body[data-screen="setup"] #bmc-iframe { display: none !important; }
+
+    /* ---- opened on a phone, which can't be the court */
+    #onPhone { position: fixed; z-index: 6; top: 0; left: 0; width: 100%; height: 100%; overflow-y: auto; display: none; flex-direction: column; justify-content: space-between; background: linear-gradient(180deg, #0c3767, #174f90); }
+    html.on-phone { font-size: 100%; }
+    html.on-phone #onPhone { display: flex; }
+    html.on-phone #lobby { visibility: hidden; }
+    #onPhone::before { display: none; }
+    #onPhone > div { padding: 24px var(--edge) 100px; } /* (their round button is in the corner) */
+    #onPhone h1 { font-size: clamp(2.15rem, 10.6vw, 4rem); }
+    #onPhone .go { max-width: 30rem; }
+    #onPhone .btn { flex: 1 1 auto; padding: 0 1.1em; }
+    #onPhone .also { margin-top: 1.6rem; }
+    @media (max-height: 480px) { /* (the phone on its side) */
+      #onPhone > div { padding: 16px var(--edge) 22px; }
+      #onPhone h1 { font-size: 2.15rem; }
+      #onPhone .go { max-width: min(30rem, calc(100vw - 9.5rem)); }
+      #onPhone .also { margin-top: 1.1rem; }
+    }
+
+    /* ---- narrower: a tablet held upright, a small window */
+    @media (max-width: 820px) and (min-height: 621px) { #toast { bottom: calc(var(--pad) + 7rem); } } /* (clear of the court in the corner: over it, or beside it) */
+    @media (min-width: 821px) and (max-width: 1100px) and (min-height: 621px) {
+      #toast { bottom: var(--pad); left: calc(var(--pad) + 19.75rem); max-width: calc(100vw - 19.75rem - 2 * var(--pad)); transform: translateY(8px); }
+      #toast.show { transform: none; }
+      #train { width: 19rem; } /* (beside the big messages) */
+    }
+    @media (max-width: 1080px) and (min-height: 621px), (max-width: 820px) {
+      .treat { grid-template-columns: minmax(0, 1fr) auto; }
+      .scanTip { display: none; }
+    }
+    @media (max-width: 820px), (max-aspect-ratio: 1/1) {
+      #lobby::before, #result::before { background: linear-gradient(180deg, rgba(var(--shade), 0.8) 0%, rgba(var(--shade), 0) 20%), linear-gradient(0deg, rgba(var(--shade), 0.95) 0%, rgba(var(--shade), 0.86) 46%, rgba(var(--shade), 0) 78%); }
+      .words { width: auto; padding-right: var(--edge); justify-content: flex-end; }
+      h1 { font-size: clamp(2.05rem, min(8vw, 8vh), 5.5rem); }
+      #result h1 { font-size: clamp(1.8rem, min(9vw, 8vh, 14vh / var(--l), 88vw / (var(--w) * 0.72)), 6rem); }
+      .foe .name { font-size: clamp(1.6rem, min(6.6vw, 5.4vh), 4rem); }
+      .courtPick { position: static; order: 3; margin: 0 0 26px var(--edge); }
+      #lobby[data-step="pick"] .courtPick { display: block; }
+      .paddle { --mm: min(0.14vh, 0.4vw); position: relative; flex: none; order: 1; top: auto; left: auto; height: calc(var(--mm) * 330); margin: 10px auto 0; transform: none; }
+      .paddle > svg { height: auto; clip-path: inset(-10% -25% 23.3% -25%); } /* (most of the grip is left out) */
+      @keyframes raise { from { opacity: 0; transform: translateY(24px); } }
+      #lobby .words { order: 2; }
+      #setup { width: 100%; padding: 4vh var(--edge) 8vh; justify-content: flex-end; }
+      #setup::before { background: linear-gradient(0deg, rgba(var(--shade), 0.95) 0%, rgba(var(--shade), 0.7) 34%, rgba(var(--shade), 0) 62%); }
+      .treat { grid-template-columns: minmax(0, 1fr); padding-bottom: 96px; }
+      .treat .bmc { justify-self: start; }
+      #court .hint { display: none; }
+    }
+    @media (max-width: 480px) { .bar .bmc { display: none; } .courtPick .seg button { padding: 0 0.7em; font-size: 1rem; } .opt { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; } .opt .keys { display: none; } }
+    @media (hover: none) and (pointer: coarse) { .opt { grid-template-columns: 7.6rem minmax(0, 1fr); } .opt .keys, .acts kbd { display: none; } }
+    @media (prefers-reduced-motion: reduce) {
+      .btn, .bmc, .hudBtn, .seg::before, .foe .name, .foe .name::before, #court .map i, #banner, #banner.show, #toast, #toast.show { transition-duration: 0.01s; }
+      .foe .name::before { transform: none; }
+      .step, .paddle, .side-panel, #result .said, .treat { animation: fade 0.2s ease-out; }
+      @keyframes fade { from { opacity: 0; } }
+    }
   </style>
   <script type="importmap">
     { "imports": { "three": "/vendor/three.module.js" } }
   </script>
 </head>
-<body>
-  <div id="score" class="panel hidden">
-    <div class="side"><span class="dot" id="youServe"></span><span class="you">YOU</span><span class="num" id="youScore">0</span></div>
-    <span class="to">to 11</span>
-    <div class="side"><span class="num" id="cpuScore">0</span><span class="cpu" id="oppName">CPU</span><span class="dot" id="cpuServe"></span></div>
+<body data-screen="menu">
+  <!-- ---- in a match -->
+  <div id="score" class="hud hidden">
+    <div class="side"><i class="srv" id="youServe"></i><span class="who">You</span><span class="pts" id="youScore"><span>0</span></span></div>
+    <div class="side them"><i class="srv" id="cpuServe"></i><span class="who" id="oppName">CPU</span><span class="pts" id="cpuScore"><span>0</span></span></div>
   </div>
 
-  <div id="train" class="panel hidden">
-    <span class="tStep" id="trStep">Warm-up</span>
-    <b id="trName"></b>
-    <div class="tDots" id="trDots"></div>
-    <div class="tTip" id="trTip"></div>
-    <div class="tStats" id="trStats"></div>
+  <div id="train" class="hud hidden">
+    <p class="which" id="trStep">Drill 1 of 8</p>
+    <h2 id="trName"></h2>
+    <div id="trDots" aria-hidden="true"></div>
+    <p id="trTip"></p>
+    <p id="trStats"></p>
   </div>
 
-  <div id="banner"></div>
-  <div id="toast"></div>
-  <div id="court" class="panel hidden">
-    <span class="k">Court</span><span data-n="0" class="on">Baseline</span><span data-n="1">Mid</span><span data-n="2">Net</span>
-    <span class="hint">swipe up on the phone to move up · W / S</span>
+  <div id="court" class="hud hidden" data-at="0">
+    <div class="map" aria-hidden="true"><i></i></div>
+    <div><b id="courtName">Baseline</b><span class="hit" id="lastHit"></span><span class="hint" id="courtHint"></span></div>
   </div>
-  <div id="guide" class="hidden">
+
+  <div id="guide" class="hud hidden">
     <div class="approach"></div>
     <div class="ring"><i></i></div>
     <div class="cue"></div>
   </div>
 
-  <div id="setup" class="panel hidden">
-    <h2 id="setupTitle">Phone connected</h2>
+  <div id="banner" class="hud"></div>
+  <div id="toast" class="hud"></div>
+
+  <div id="setup" class="hidden">
+    <h2 id="setupTitle">Phone connected.</h2>
     <p id="setupText">Follow the steps on your phone.</p>
-    <div class="bar hidden" id="setupBarWrap"><i id="setupBar"></i></div>
+    <div class="track hidden" id="setupBarWrap"><i id="setupBar"></i></div>
   </div>
 
-  <div id="status" class="panel">
-    <div class="row"><span class="k">Controller</span><span id="stCtrl"><span class="pill"></span>Waiting for phone</span></div>
-    <div class="row"><span class="k">Arm</span><span id="stArm">69 cm</span></div>
-    <div class="row"><span class="k">CPU</span><span id="stAssist">Normal</span></div>
-    <div class="row"><span class="k">Hit zone</span><span id="stZone">Normal</span></div>
-    <div class="row"><span class="k">View</span><span id="stView">Normal</span></div>
-    <div class="row"><span class="k">Hit guide</span><span id="stGuide">On</span></div>
-    <div class="row"><span class="k">Graphics</span><span id="stGfx">High</span></div>
-    <div class="row"><span class="k">Venue</span><span id="stVenue">Outdoor</span></div>
-    <div class="row"><span class="k">Sound</span><span id="stSound">Off</span></div>
-    <div class="row"><span class="k">Swing</span><span id="stSwing">0 km/h</span></div>
-    <div class="row"><span class="k">Court</span><span id="stCourt">Baseline</span></div>
-    <div class="row"><span class="k">Online</span><span id="stNet">Off</span></div>
-  </div>
+  <button type="button" class="hudBtn hud" id="setBtn" aria-label="Settings" aria-controls="settings" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M3 7h8.5M16.5 7H21M3 17h4.5M12.5 17H21" /><circle cx="14" cy="7" r="2.5" /><circle cx="10" cy="17" r="2.5" /></svg>
+  </button>
+  <section id="settings" class="side-panel hud hidden" aria-label="Settings">
+    <div class="panelHead"><h2>Settings</h2><button type="button" class="x" id="setClose" aria-label="Close the settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" /></svg></button></div>
+    <div id="opts"></div>
+    <div class="acts">
+      <button type="button" class="btn" id="actNew">New match <kbd>R</kbd></button>
+      <button type="button" class="btn" id="actTrain">Warm up <kbd>T</kbd></button>
+      <button type="button" class="btn" id="actSkip">Next drill <kbd>N</kbd></button>
+      <button type="button" class="btn" id="actOnline">Play online <kbd>O</kbd></button>
+      <button type="button" class="btn" id="actLeave">Change opponent</button>
+    </div>
+    <div class="thanks"><p>Like the game? A coffee keeps the updates coming.</p>
+      <a class="bmc" href="https://www.buymeacoffee.com/johntagudin" target="_blank" rel="noopener"><img src="https://img.buymeacoffee.com/button-api/?text=Buy me a coffee&amp;emoji=☕&amp;slug=johntagudin&amp;button_colour=FFDD00&amp;font_colour=000000&amp;font_family=Poppins&amp;outline_colour=000000&amp;coffee_colour=ffffff" width="235" height="50" alt="Buy me a coffee" loading="lazy" onerror="this.parentElement.classList.add('plain')" /></a>
+    </div>
+    <dl id="info"></dl>
+  </section>
 
-  <div id="help" class="panel">
-    <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> CPU &nbsp; <kbd>V</kbd> camera &nbsp; <kbd>[</kbd> <kbd>]</kbd> view<br />
-    <kbd>H</kbd> or <kbd>−</kbd> <kbd>+</kbd> hit zone &nbsp; <kbd>G</kbd> hit guide<br />
-    <kbd>W</kbd> <kbd>S</kbd> step in / back (or swipe on the phone)<br />
-    <kbd>M</kbd> mouse &nbsp; <kbd>R</kbd> restart &nbsp; <kbd>O</kbd> online &nbsp; <kbd>Q</kbd> graphics<br />
-    <kbd>T</kbd> training &nbsp; <kbd>N</kbd> next drill &nbsp; <kbd>L</kbd> outdoor / indoor
-  </div>
-
-  <!-- the start screen: pick who to play, scan the code with your phone, swing -->
-  <div id="lobby" data-step="pick" data-net="off">
-    <div class="lb">
-      <div class="brand">Phone <span>Pickleball</span></div>
-      <ol class="steps" aria-label="How it works">
-        <li data-s="1" class="on">
-          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 4.5l15 11.5-7.2 1.3 4.2 8.2-3.6 1.8-4.2-8.2-4.7 5.3z" /></svg>Pick
-        </li>
-        <li class="sep" aria-hidden="true"></li>
-        <li data-s="2">
-          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4.5 11V4.5H11M21 4.5h6.5V11M27.5 21v6.5H21M11 27.5H4.5V21M9 16h14" /></svg>Scan
-        </li>
-        <li class="sep" aria-hidden="true"></li>
-        <li data-s="3">
-          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14" y="4" width="12" height="21" rx="3" transform="rotate(20 20 14.5)" /><path d="M3 11h6M2 16h7M4 21h5" /></svg>Swing
-        </li>
-      </ol>
-      <div class="lbNote hidden" id="lobbyNote"></div>
-
-      <section class="lbStep" id="stepPick">
-        <h1>What do you want to play?</h1>
-        <div class="choices">
-          <button class="choice" id="pickCpu">
-            <svg viewBox="0 0 128 104" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M64 16V8" /><circle cx="64" cy="6" r="4.5" fill="currentColor" stroke="none" />
-              <rect x="32" y="16" width="64" height="52" rx="16" />
-              <circle cx="51" cy="40" r="7" fill="currentColor" stroke="none" /><circle cx="77" cy="40" r="7" fill="currentColor" stroke="none" />
-              <path d="M53 55h22M32 34h-7v16h7M96 34h7v16h-7M64 68v8M36 100c2-12 12-20 28-20s26 8 28 20" />
-            </svg>
-            <span class="txt"><b>Computer</b><small>Play now</small></span>
-          </button>
-          <button class="choice friend" id="pickFriend">
-            <svg viewBox="0 0 128 104" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="26" cy="56" r="11" /><path d="M8 100c0-12 8-20 18-20s18 8 18 20" />
-              <circle cx="102" cy="56" r="11" /><path d="M84 100c0-12 8-20 18-20s18 8 18 20" />
-              <path d="M30 38C40 12 88 12 98 38" stroke-dasharray="1 10" />
-              <circle cx="64" cy="18" r="7" fill="currentColor" stroke="none" />
-            </svg>
-            <span class="txt"><b>A friend</b><small>Online, anywhere</small></span>
-          </button>
-          <button class="choice train" id="pickTrain">
-            <svg viewBox="0 0 128 104" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M22 44h40l-7 14H29z" /><rect x="16" y="58" width="52" height="30" rx="8" />
-              <circle cx="30" cy="94" r="7" /><circle cx="54" cy="94" r="7" />
-              <path d="M68 70l20-9" stroke-width="9" />
-              <path d="M94 52C102 40 110 32 120 28" stroke-dasharray="1 10" />
-              <circle cx="35" cy="36" r="6" fill="currentColor" stroke="none" /><circle cx="50" cy="34" r="6" fill="currentColor" stroke="none" />
-              <circle cx="108" cy="16" r="7" fill="currentColor" stroke="none" />
-            </svg>
-            <span class="txt"><b>Training</b><small>Warm up, no opponent</small></span>
-          </button>
+  <!-- ---- after a match -->
+  <section id="result" class="hidden" aria-labelledby="resTitle">
+    <div class="bar"><a class="brand" href="/">Phone Pickleball</a></div>
+    <div class="words">
+      <div class="said">
+        <h1 id="resTitle" tabindex="-1">You win!</h1>
+        <p class="final" id="resScore"><span><small>You</small><b id="resYou">0</b></span><span class="them"><small id="resName">The computer</small><b id="resThem">0</b></span></p>
+        <dl class="facts" id="resFacts"></dl>
+        <div class="go">
+          <button type="button" class="btn btn-play" id="again">Play again</button>
+          <button type="button" class="btn btn-white" id="change">Change opponent</button>
+          <p class="also" id="resHint"></p>
         </div>
-        <div class="venuePick"><span>Court</span>
-          <span class="seg" id="venueSeg"><button data-venue="outdoor">Outdoor</button><button data-venue="indoor">Indoor arena</button></span>
-        </div>
-      </section>
-
-      <section class="lbStep" id="stepFriend">
-        <h1 id="friendTitle">Play a friend</h1>
-        <div id="friendSlot">
-          <div id="online" class="panel docked">
-            <div class="olHead">
-              <b>Play online</b>
-              <button class="olClose" id="netClose" title="Close (O)" aria-label="Close">×</button>
-            </div>
-            <div class="olBody">
-              <div>
-                <div id="netIdle">
-                  <button class="olBig" id="netHost">Host a match</button>
-                  <div class="olOr">or join with a code</div>
-                  <div class="olRow">
-                    <input id="netCode" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Match code" />
-                    <button class="ghost" id="netJoin">Join</button>
-                  </div>
-                </div>
-                <div id="netHosting" class="hidden">
-                  <div class="olRow">
-                    <span id="netShare">…</span>
-                    <button id="netCopy">Copy link</button>
-                  </div>
-                  <div class="olWait">
-                    <span><i class="spin"></i>Waiting for your friend · <b id="netHostId"></b></span>
-                    <button class="ghost" id="netCancel">Cancel</button>
-                  </div>
-                </div>
-                <div id="netPaired" class="hidden">
-                  <div class="olWait">
-                    <span>Playing <b id="netPeer"></b> · <span id="netPing"></span></span>
-                    <button class="ghost" id="netLeave">Leave</button>
-                  </div>
-                </div>
-                <div class="olMsg" id="netMsg"></div>
-                <label class="olName">Your name <input id="netName" maxlength="20" autocomplete="off" spellcheck="false" /></label>
-              </div>
-              <div class="olSide" id="netListWrap">
-                <div class="k">Open matches</div>
-                <ul id="netList"></ul>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="lbStep" id="stepScan">
-        <div class="scan panel">
-          <div id="qr">Loading…</div>
-          <div class="scanSide">
-            <h2><span class="num">2</span>Scan with your phone</h2>
-            <p class="tip lanOnly">Same Wi-Fi as this computer. Warning? Tap <b>Advanced → Proceed</b>.</p>
-            <p class="tip webOnly">Point your phone's camera at the code.</p>
-            <div class="code">Code <b id="roomCode">····</b></div>
-            <div class="url" id="phoneUrl">Connecting…</div>
-            <div class="level"><span id="levelLabel">CPU</span>
-              <span class="seg" id="levelSeg"><button data-level="1">Easy</button><button data-level="2" class="sel">Normal</button><button data-level="3">Pro</button></span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <div class="lbFoot">
-        <button class="linkBtn" id="lobbyBack">← Back</button>
-        <button class="linkBtn" id="useMouse">No phone? Use the mouse</button>
       </div>
+    </div>
+    <aside class="treat" aria-labelledby="resTreat">
+      <div>
+        <h2 id="resTreat">Loser buys the coffee.</h2>
+        <p>The game&rsquo;s free, and I&rsquo;m still building it. If you&rsquo;re having fun, a coffee supports the work and keeps the updates coming.</p>
+      </div>
+      <a class="bmc" href="https://www.buymeacoffee.com/johntagudin" target="_blank" rel="noopener"><img src="https://img.buymeacoffee.com/button-api/?text=Buy me a coffee&amp;emoji=☕&amp;slug=johntagudin&amp;button_colour=FFDD00&amp;font_colour=000000&amp;font_family=Poppins&amp;outline_colour=000000&amp;coffee_colour=ffffff" width="235" height="50" alt="Buy me a coffee" onerror="this.parentElement.classList.add('plain')" /></a>
+      <div class="scanTip"><svg viewBox="0 0 29 29" shape-rendering="crispEdges" role="img" aria-label="Code for buymeacoffee.com/johntagudin"><path fill="#0b1d2a" d="M0 0h7v1h-7zM11 0h1v1h-1zM15 0h1v1h-1zM18 0h2v1h-2zM22 0h7v1h-7zM0 1h1v1h-1zM6 1h1v1h-1zM8 1h4v1h-4zM13 1h7v1h-7zM22 1h1v1h-1zM28 1h1v1h-1zM0 2h1v1h-1zM2 2h3v1h-3zM6 2h1v1h-1zM15 2h1v1h-1zM19 2h1v1h-1zM22 2h1v1h-1zM24 2h3v1h-3zM28 2h1v1h-1zM0 3h1v1h-1zM2 3h3v1h-3zM6 3h1v1h-1zM10 3h3v1h-3zM14 3h2v1h-2zM18 3h2v1h-2zM22 3h1v1h-1zM24 3h3v1h-3zM28 3h1v1h-1zM0 4h1v1h-1zM2 4h3v1h-3zM6 4h1v1h-1zM8 4h1v1h-1zM10 4h1v1h-1zM14 4h2v1h-2zM18 4h2v1h-2zM22 4h1v1h-1zM24 4h3v1h-3zM28 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM9 5h1v1h-1zM11 5h9v1h-9zM22 5h1v1h-1zM28 5h1v1h-1zM0 6h7v1h-7zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM22 6h7v1h-7zM9 7h2v1h-2zM13 7h1v1h-1zM15 7h1v1h-1zM17 7h2v1h-2zM20 7h1v1h-1zM0 8h1v1h-1zM2 8h1v1h-1zM4 8h1v1h-1zM6 8h1v1h-1zM9 8h1v1h-1zM13 8h1v1h-1zM16 8h3v1h-3zM20 8h1v1h-1zM24 8h1v1h-1zM27 8h1v1h-1zM0 9h1v1h-1zM3 9h3v1h-3zM8 9h2v1h-2zM16 9h1v1h-1zM20 9h3v1h-3zM25 9h1v1h-1zM28 9h1v1h-1zM0 10h1v1h-1zM3 10h2v1h-2zM6 10h6v1h-6zM14 10h1v1h-1zM16 10h2v1h-2zM22 10h1v1h-1zM26 10h3v1h-3zM1 11h1v1h-1zM3 11h3v1h-3zM7 11h1v1h-1zM13 11h5v1h-5zM20 11h3v1h-3zM24 11h1v1h-1zM27 11h1v1h-1zM0 12h1v1h-1zM3 12h1v1h-1zM5 12h4v1h-4zM10 12h1v1h-1zM13 12h1v1h-1zM17 12h1v1h-1zM19 12h4v1h-4zM25 12h1v1h-1zM27 12h2v1h-2zM2 13h2v1h-2zM5 13h1v1h-1zM8 13h1v1h-1zM10 13h1v1h-1zM12 13h1v1h-1zM16 13h2v1h-2zM20 13h1v1h-1zM22 13h2v1h-2zM25 13h1v1h-1zM28 13h1v1h-1zM0 14h1v1h-1zM3 14h1v1h-1zM6 14h5v1h-5zM12 14h2v1h-2zM16 14h3v1h-3zM21 14h3v1h-3zM25 14h1v1h-1zM27 14h2v1h-2zM0 15h1v1h-1zM3 15h2v1h-2zM7 15h1v1h-1zM10 15h2v1h-2zM13 15h1v1h-1zM16 15h3v1h-3zM25 15h1v1h-1zM27 15h1v1h-1zM0 16h1v1h-1zM3 16h2v1h-2zM6 16h1v1h-1zM9 16h1v1h-1zM12 16h1v1h-1zM14 16h4v1h-4zM20 16h4v1h-4zM25 16h1v1h-1zM27 16h2v1h-2zM2 17h1v1h-1zM7 17h1v1h-1zM9 17h1v1h-1zM11 17h2v1h-2zM16 17h1v1h-1zM20 17h1v1h-1zM22 17h1v1h-1zM25 17h2v1h-2zM28 17h1v1h-1zM0 18h1v1h-1zM2 18h1v1h-1zM4 18h3v1h-3zM8 18h6v1h-6zM16 18h2v1h-2zM23 18h1v1h-1zM27 18h2v1h-2zM1 19h1v1h-1zM4 19h2v1h-2zM7 19h4v1h-4zM12 19h1v1h-1zM15 19h1v1h-1zM17 19h3v1h-3zM25 19h1v1h-1zM27 19h1v1h-1zM0 20h1v1h-1zM2 20h5v1h-5zM9 20h4v1h-4zM15 20h3v1h-3zM20 20h5v1h-5zM8 21h2v1h-2zM12 21h2v1h-2zM16 21h1v1h-1zM19 21h2v1h-2zM24 21h1v1h-1zM26 21h3v1h-3zM0 22h7v1h-7zM14 22h1v1h-1zM19 22h2v1h-2zM22 22h1v1h-1zM24 22h2v1h-2zM27 22h2v1h-2zM0 23h1v1h-1zM6 23h1v1h-1zM9 23h1v1h-1zM11 23h4v1h-4zM16 23h3v1h-3zM20 23h1v1h-1zM24 23h2v1h-2zM27 23h1v1h-1zM0 24h1v1h-1zM2 24h3v1h-3zM6 24h1v1h-1zM8 24h1v1h-1zM12 24h1v1h-1zM14 24h5v1h-5zM20 24h5v1h-5zM0 25h1v1h-1zM2 25h3v1h-3zM6 25h1v1h-1zM10 25h3v1h-3zM14 25h1v1h-1zM16 25h1v1h-1zM24 25h1v1h-1zM26 25h3v1h-3zM0 26h1v1h-1zM2 26h3v1h-3zM6 26h1v1h-1zM8 26h1v1h-1zM10 26h2v1h-2zM16 26h2v1h-2zM19 26h2v1h-2zM23 26h3v1h-3zM28 26h1v1h-1zM0 27h1v1h-1zM6 27h1v1h-1zM9 27h1v1h-1zM11 27h1v1h-1zM13 27h2v1h-2zM17 27h4v1h-4zM22 27h1v1h-1zM24 27h1v1h-1zM27 27h1v1h-1zM0 28h7v1h-7zM8 28h2v1h-2zM11 28h3v1h-3zM15 28h3v1h-3zM19 28h7v1h-7zM27 28h2v1h-2z"/></svg><span>Or scan it with your phone.</span></div>
+    </aside>
+  </section>
+
+  <!-- ---- the start screen: who to play, then the code to scan with your phone -->
+  <div id="lobby" data-step="pick" data-net="off" data-hand="none">
+    <header class="bar">
+      <a class="brand" href="/">Phone Pickleball</a>
+      <a class="bmc" href="https://www.buymeacoffee.com/johntagudin" target="_blank" rel="noopener"><img src="https://img.buymeacoffee.com/button-api/?text=Buy me a coffee&amp;emoji=☕&amp;slug=johntagudin&amp;button_colour=FFDD00&amp;font_colour=000000&amp;font_family=Poppins&amp;outline_colour=000000&amp;coffee_colour=ffffff" width="235" height="50" alt="Buy me a coffee" onerror="this.parentElement.classList.add('plain')" /></a>
+    </header>
+
+    <main class="words">
+      <p class="hidden" id="lobbyNote" role="status"></p>
+
+      <section class="step" id="stepPick">
+        <h1>Who&rsquo;s across the&nbsp;net?</h1>
+        <p class="lead">Pick one, scan the code with your phone, and swing.</p>
+        <ul class="foes">
+          <li><button type="button" class="foe on" id="pickCpu" data-who="cpu"><span class="name">The computer</span><span class="what">Easy, Normal or Pro. First to 11, win by two.</span></button></li>
+          <li><button type="button" class="foe" id="pickFriend" data-who="friend"><span class="name">A friend</span><span class="what">Send them a link. They play on their own screen, from anywhere.</span></button></li>
+          <li><button type="button" class="foe" id="pickTrain" data-who="train"><span class="name">The ball machine</span><span class="what">Eight drills, 70 balls, about five minutes.</span></button></li>
+        </ul>
+      </section>
+
+      <section class="step" id="stepFriend">
+        <h1 id="friendTitle">Play a friend.</h1>
+        <div id="friendSlot">
+          <div id="online" class="docked">
+            <div class="panelHead"><h2>Play online</h2><button type="button" class="x" id="netClose" aria-label="Close"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" /></svg></button></div>
+            <div id="netIdle">
+              <p class="lead">They can be anywhere. You each play on your own screen, with your own phone.</p>
+              <div class="row"><button type="button" class="btn btn-play" id="netHost">Get a link to send</button></div>
+              <div class="row"><label for="netCode">Got a code?</label><input id="netCode" maxlength="5" placeholder="AB12C" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" /><button type="button" class="btn btn-white" id="netJoin">Join</button></div>
+              <div id="netListWrap"><h3>Waiting for an opponent now</h3><ul id="netList"></ul></div>
+            </div>
+            <div id="netHosting" class="hidden">
+              <div class="row"><span id="netShare">…</span><button type="button" class="btn btn-play" id="netCopy">Copy link</button></div>
+              <p class="waiting"><i class="spin" aria-hidden="true"></i><span>Waiting for your friend. Their code is <b id="netHostId"></b>.</span><button type="button" class="txt" id="netCancel">Stop</button></p>
+              <button type="button" class="btn btn-white" id="netWarm">Play the computer while you wait</button>
+            </div>
+            <div id="netPaired" class="hidden">
+              <p class="waiting"><span><span class="inPanel">Playing <b id="netPeer"></b></span><span id="netPing"></span></span><button type="button" class="txt" id="netLeave">Leave</button></p>
+            </div>
+            <p id="netMsg" role="status"></p>
+            <label class="myName">Your name <input id="netName" maxlength="20" autocomplete="off" spellcheck="false" /></label>
+          </div>
+        </div>
+        <p class="lead hidden" id="friendScan"></p>
+      </section>
+
+      <section class="step" id="stepScan">
+        <h1>Scan the paddle with your phone.</h1>
+        <p class="lead webOnly">Point your phone&rsquo;s camera at the code, and your phone becomes the paddle. There&rsquo;s no app to install.</p>
+        <p class="lead lanOnly">Point your phone&rsquo;s camera at the code. The phone has to be on the same Wi-Fi as this computer. If it shows a warning, tap <b>Advanced</b>, then <b>Proceed</b>.</p>
+        <p class="typed" id="typed">Or open <b id="phoneUrl">&hellip;</b> on your phone and type the code.</p>
+        <div class="level"><span id="levelLabel">How good is the computer?</span>
+          <div class="seg" data-set="level" style="--n: 3; --i: 1" role="group" aria-labelledby="levelLabel"><button type="button" value="1" aria-pressed="false">Easy</button><button type="button" value="2" aria-pressed="true">Normal</button><button type="button" value="3" aria-pressed="false">Pro</button></div>
+        </div>
+      </section>
+
+      <div class="foot">
+        <button type="button" class="back" id="lobbyBack"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5L4.5 8l5.5 5.5" /></svg><span>Back</span></button>
+        <button type="button" class="txt" id="useMouse">No phone? Use the mouse</button>
+      </div>
+    </main>
+
+    <div class="paddle" id="paddle">
+      <svg viewBox="-105 -10 210 430" aria-hidden="true">
+        <defs><linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9446" /><stop offset="0.7" stop-color="#f56d10" /></linearGradient></defs>
+        <path d="M-16.4 276h32.8l1.2 160h-35.2z" fill="#f4f3ee" />
+        <path d="M-16.6 300l33.2-13M-16.6 315l33.2-13M-16.6 330l33.2-13M-16.6 345l33.2-13M-16.6 360l33.2-13M-16.6 375l33.2-13M-16.6 390l33.2-13M-16.6 405l33.2-13M-16.6 420l33.2-13M-16.6 435l33.2-13" fill="none" stroke="#b4b8bd" stroke-width="1.7" />
+        <path d="M17 270C17 235 95 240 95 200V45Q95 0 50 0H-50Q-95 0-95 45V200C-95 240-17 235-17 270Z" fill="url(#rim)" />
+        <path d="M12.8 270C12.8 235 88 240 88 200V45Q88 7 50 7H-50Q-88 7-88 45V200C-88 240-12.8 235-12.8 270Z" fill="#fff" />
+        <rect x="-20.5" y="264" width="41" height="19" rx="4" fill="#0b1d2a" />
+      </svg>
+      <div id="qr" role="img" aria-label="The code to scan with your phone"></div>
+      <div id="roomCode"></div>
+    </div>
+
+    <div class="courtPick">
+      <div class="seg" data-set="venue" style="--n: 2; --i: 0" role="group" aria-label="Court"><button type="button" value="outdoor" aria-pressed="true">Outdoor</button><button type="button" value="indoor" aria-pressed="false">Indoor arena</button></div>
     </div>
   </div>
 
+  <!-- ---- opened on a phone: where to open it instead -->
+  <section id="onPhone">
+    <div><span class="brand">Phone Pickleball</span></div>
+    <div>
+      <h1>The court needs a bigger screen.</h1>
+      <p class="lead" id="onPhoneText">Open <b id="onPhoneHost">pickleball.johntagudin.com</b> on a computer or a smart TV. Your phone is the paddle: scan the code it shows you.</p>
+      <div class="go">
+        <button type="button" class="btn btn-play" id="onPhoneSend">Send the link</button>
+        <a class="btn btn-white" href="/phone">Scan the code</a>
+      </div>
+      <p class="also"><button type="button" class="txt" id="onPhoneGo">Play on this phone anyway</button></p>
+    </div>
+  </section>
+
   <script>
-    // The first step, before the game (and three.js) loads, so a link doesn't flash "who to play" first:
-    // a friend's link (?join=CODE) and the home page's links (?vs=cpu|friend|train) skip it. game.js takes it from here.
+    // Before the game (and three.js) loads: the first step, so a link doesn't flash "who's across the net?" first (a
+    // friend's link, ?join=CODE, and the home page's links, ?vs=cpu|friend|train, skip it), and the court you had last
+    // time. game.js takes it from here.
     (() => {
+      const $ = (id) => document.getElementById(id);
       const q = new URLSearchParams(location.search);
       const vs = q.get('vs');
-      const step = q.get('join') ? 'friend' : ['cpu', 'friend', 'train'].includes(vs) ? vs : 'pick';
-      document.getElementById('lobby').dataset.step = step;
-      const at = step === 'cpu' || step === 'train' ? 2 : 1;
-      for (const li of document.querySelectorAll('#lobby .steps li[data-s]')) {
-        li.classList.toggle('on', Number(li.dataset.s) === at);
-        li.classList.toggle('done', Number(li.dataset.s) < at);
-      }
+      $('lobby').dataset.step = q.get('join') ? 'friend' : ['cpu', 'friend', 'train'].includes(vs) ? vs : 'pick';
+      let court = (q.get('venue') || '').toLowerCase();
+      try { if (!['outdoor', 'indoor'].includes(court)) court = localStorage.getItem('pb-venue'); } catch {}
+      document.body.dataset.venue = court === 'indoor' ? 'indoor' : 'outdoor';
+      const load = () => {
+        const s = document.createElement('script');
+        s.type = 'module';
+        s.src = '/game.js';
+        document.body.appendChild(s);
+      };
+      // A phone is the paddle, not the court. (A friend's link is often opened on one first: the match is joined from
+      // the bigger screen, so the game isn't even loaded here, unless you ask for it.)
+      if (!(matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 700)) return load();
+      document.documentElement.classList.add('on-phone');
+      if (q.get('join')) $('onPhoneText').innerHTML = 'Open this link on a computer or a smart TV to play your friend. Your phone is the paddle: scan the code it shows you.';
+      else $('onPhoneHost').textContent = location.host;
+      const send = $('onPhoneSend');
+      send.addEventListener('click', () => {
+        const said = (s) => { send.textContent = s; setTimeout(() => { send.textContent = 'Send the link'; }, 2200); };
+        if (navigator.share) navigator.share({ title: 'Phone Pickleball', url: location.href }).catch(() => {});
+        else if (navigator.clipboard) navigator.clipboard.writeText(location.href).then(() => said('Link copied'), () => said(location.host));
+        else said(location.host);
+      });
+      $('onPhoneGo').addEventListener('click', () => { document.documentElement.classList.remove('on-phone'); load(); });
     })();
   </script>
-  <script type="module" src="/game.js"></script>
+  <!-- Buy Me a Coffee's widget, as they give it (defer: it never holds up the page) -->
+  <script defer data-name="BMC-Widget" data-cfasync="false" src="https://cdnjs.buymeacoffee.com/1.0.0/widget.prod.min.js" data-id="johntagudin" data-description="Support me on Buy me a coffee!" data-message="" data-color="#5F7FFF" data-position="Right" data-x_margin="18" data-y_margin="18"></script>
+  <script>
+    // (their round button is only a box to click: this lets the keyboard, or a TV's remote, reach it too)
+    addEventListener('load', () => {
+      const b = document.getElementById('bmc-wbtn');
+      if (!b) return;
+      b.tabIndex = 0;
+      b.setAttribute('role', 'button');
+      b.setAttribute('aria-label', 'Buy me a coffee');
+      b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); b.click(); } });
+      // (and Tab skips their page while it's shut)
+      const page = document.getElementById('bmc-iframe');
+      const box = page && page.parentElement;
+      if (!box) return;
+      const shut = () => { page.tabIndex = box.style.width === '100%' ? 0 : -1; };
+      new MutationObserver(shut).observe(box, { attributes: true, attributeFilter: ['style'] });
+      shut();
+    });
+  </script>
 </body>
 </html>
