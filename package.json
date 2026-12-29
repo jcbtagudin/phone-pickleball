@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "description": "Pickleball on the big screen, with your phone as the paddle.",
   "private": true,
+  "homepage": "https://pickleball.johntagudin.com",
+  "repository": "github:jcbtagudin/phone-pickleball",
   "scripts": {
     "start": "node server.js",
     "build": "node scripts/build-site.mjs",
@@ -10,7 +12,7 @@
     "deploy": "wrangler deploy"
   },
   "keywords": [],
-  "author": "",
+  "author": "John Tagudin (https://johntagudin.com)",
   "license": "UNLICENSED",
   "type": "module",
   "dependencies": {

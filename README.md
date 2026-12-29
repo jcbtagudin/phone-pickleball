@@ -2,7 +2,11 @@
 
 The monitor runs the court. Your phone is the paddle.
 
+[![A pickleball court on the big screen, with a paddle and the phone that moves it](public/media/share.jpg)](https://pickleball.johntagudin.com)
+
 **Play it: https://pickleball.johntagudin.com**
+
+Free, in the browser, nothing to install. Play the computer, a friend far away, or warm up with a ball machine. Made by [John Tagudin](https://johntagudin.com) in plain JavaScript, with [three.js](https://threejs.org) drawing the court. A phone knows how it's turned but not where it is: [How the tracking works](#how-the-tracking-works) explains how it becomes a paddle anyway.
 
 ## Play on the website
 
@@ -64,9 +68,11 @@ If either phone drops out, both screens pause (the other one says "Waiting for A
 
 ## Run it on your own computer
 
-No internet needed: the computer runs the game server itself, for phones and desktops on the same Wi-Fi.
+Your computer runs the game server itself, for phones and desktops on the same Wi-Fi. You need [Node.js](https://nodejs.org) 22.12 or newer. Once it's installed, it works without internet.
 
-```powershell
+```sh
+git clone https://github.com/jcbtagudin/phone-pickleball
+cd phone-pickleball
 npm install
 npm start
 ```
@@ -76,17 +82,17 @@ npm start
 3. The phone page uses this computer's own self-signed certificate. Tap **Advanced → Proceed** once.
 4. Calibrate and play as above.
 
-For an online match here, host one and send the link (for example http://192.168.x.x:3000/?join=AB12C). The other desktop has to be on the same network.
+For an online match here, host one and send the link (it looks like http://192.168.x.x:3000/?join=AB12C). The other desktop has to be on the same network.
 
 ## The website (Cloudflare)
 
-The site runs on Cloudflare Workers, on its free plan. The pages are plain files. The game server is in `worker/`: each game (a monitor and its phone) gets its own small server, a Durable Object named by its game code and created close to that monitor, and one more keeps the list of open matches.
+The site runs on Cloudflare Workers. The pages are plain files. The game server is in `worker/`: each game (a monitor and its phone) gets its own small server, a Durable Object named by its game code and created close to that monitor, and one more keeps the list of open matches.
 
-- **Update the site** after changing the game: `npm run deploy`. It builds `dist/` from `public/` and uploads it. On another computer, run `npx wrangler login` once first.
+- **Update the site** after changing the game: `npm run deploy`. It builds `dist/` from `public/` and uploads it. On another computer, run `npx wrangler login` once first, and make the `.env` file described below.
 - **Try the website version locally:** `npm run web`, then open http://localhost:8787.
-- **Free plan:** Cloudflare allows 100,000 requests a day. The pages themselves are free. What counts is game traffic through the server, where 20 messages make one request. A phone on the same Wi-Fi as its screen sends almost nothing through it (it talks to the screen directly). An online match sends about 70 messages a second, about 12,600 requests an hour, and so does a phone that can't link directly (on mobile data, for example). So the free plan covers about 7 hours a day of online matches. Past the limit the game server stops until the count resets at midnight UTC. Cloudflare's Workers Paid plan ($5 a month) raises it to millions.
-- **Your own domain:** Cloudflare dashboard → **Workers & Pages** → **phone-pickleball** → **Settings** → **Domains & Routes** → **Add** → **Custom domain** (the domain has to be on your Cloudflare account). The game hands out phone and share links on whatever address it was opened on.
-- This copy runs at `pickleball.johntagudin.com`, set by `routes` in `wrangler.jsonc`; `account_id` there picks the Cloudflare account. With a custom domain set, the `.workers.dev` address is off unless you add `"workers_dev": true`.
+- **A copy of your own:** `routes` in `wrangler.jsonc` is this site's address. Put your own domain there (it has to be on your Cloudflare account), or take the line out to get a `.workers.dev` address. Then `npx wrangler login` once, and `npm run deploy`. The game hands out phone and share links on whatever address it was opened on. The Buy Me a Coffee buttons go to John's page, so change those as well (see below).
+- **More than one Cloudflare account:** if your login can reach several, name the one to use in a file called `.env`, with the line `CLOUDFLARE_ACCOUNT_ID=…`. Git ignores that file, so it stays on your computer.
+- **What a copy costs:** nothing to start with. Cloudflare's free plan allows 100,000 requests a day, and the pages themselves don't count. What counts is game traffic through the server, where 20 messages make one request. A phone on the same Wi-Fi as its screen sends almost nothing through it (it talks to the screen directly). An online match sends about 70 messages a second, about 12,600 requests an hour, and so does a phone that can't link directly (on mobile data, for example). Past the limit the game server stops until midnight UTC. The Workers Paid plan ($5 a month) raises it to millions.
 
 ## Controls
 
@@ -151,7 +157,7 @@ A phone reports its rotation accurately, its position only roughly. The paddle t
 ## Troubleshooting
 
 - **Phone can't load the page:** Windows Firewall may be blocking Node. Allow it on private networks. Also check the phone is on the same Wi-Fi, not mobile data.
-- **Wrong IP in the QR code** (for example with VPNs or virtual adapters): start with `$env:LAN_IP="192.168.x.x"; npm start`.
+- **Wrong IP in the QR code** (for example with VPNs or virtual adapters): start with `$env:LAN_IP="192.168.x.x"; npm start` (on a Mac or Linux, `LAN_IP=192.168.x.x npm start`).
 - **No motion on iPhone:** tap Connect again and allow Motion & Orientation access.
 - **Paddle drifts sideways over time:** tap **⚙** on the phone, then **Recenter** while pointing at the screen.
 - **Steps not counted:** step firmly with the paddle held steady in front of you at the same height (not mid-swing), then stop for a moment. Recenter (**⚙**) while pointing at the screen, since that sets which way is forward.
@@ -184,3 +190,7 @@ The button is a picture from their site and the widget is their script. Without 
 - `server.js`: the game server on your own computer. HTTP (3000) for the monitor, HTTPS (3443) for phones, WebSocket relay, QR code, online match list and pairing
 - `worker/`: the game server on the website (Cloudflare Workers). `index.js` routes connections, `room.js` is one game, `lobby.js` the open matches, `protocol.js` what each side may send (shared with `server.js`), `qr.js` the QR code
 - `wrangler.jsonc`, `scripts/build-site.mjs`: the website's Cloudflare settings and its build
+
+## License
+
+© 2026 John Tagudin. You're welcome to read the code and to run a copy for yourself and your friends. It has no open-source license, so please ask before using it in anything else.

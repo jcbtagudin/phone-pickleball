@@ -93,8 +93,14 @@ const MIME = {
 };
 
 function serveStatic(req, res) {
-  const url = new URL(req.url, 'http://x');
-  let pathname = decodeURIComponent(url.pathname);
+  let pathname = '';
+  try {
+    pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  } catch {}
+  if (!pathname || pathname.includes('\0')) {
+    res.writeHead(400).end('Bad request'); // a broken address, such as /%
+    return;
+  }
   let root = PUBLIC_DIR;
   if (pathname.startsWith('/vendor/')) {
     root = THREE_DIR;
@@ -107,7 +113,7 @@ function serveStatic(req, res) {
     pathname = '/home.html'; // the website's home page, to look at locally
   }
   const file = path.normalize(path.join(root, pathname));
-  if (!file.startsWith(root)) {
+  if (!file.startsWith(root + path.sep)) {
     res.writeHead(403).end('Forbidden');
     return;
   }
@@ -230,8 +236,11 @@ async function handleConnection(ws) {
   ws.room = null;
   ws.isAlive = true;
   ws.on('pong', () => (ws.isAlive = true));
+  // one odd message, or one too long, never stops the server for everyone else
+  ws.on('error', () => {});
+  ws.on('message', (raw) => onMessage(raw).catch(() => {}));
 
-  ws.on('message', async (raw) => {
+  async function onMessage(raw) {
     const text = raw.toString();
     let msg;
     try {
@@ -291,7 +300,7 @@ async function handleConnection(ws) {
       send(room.display, { t: 'phone-connected' });
       console.log(`[room ${code}] phone connected`);
     }
-  });
+  }
 
   ws.on('close', () => {
     const room = rooms.get(ws.room);

@@ -1,10 +1,13 @@
 // Cloudflare Worker for the public website: npm run deploy (after npx wrangler login once).
 // npm run web runs the same thing on this computer, at http://localhost:8787.
+// A login that can reach more than one Cloudflare account needs to know which one to use. That goes in a
+// file named .env, which git ignores: CLOUDFLARE_ACCOUNT_ID=...
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "phone-pickleball",
   "main": "worker/index.js",
-  // The root johntagudin.com is the personal site (on Vercel), so the game gets its own subdomain.
+  // The game's address. For a copy of your own, put your domain here, or take the line out to get a
+  // .workers.dev address.
   "routes": [{ "pattern": "pickleball.johntagudin.com", "custom_domain": true }],
   "compatibility_date": "2026-12-01",
   "build": { "command": "node scripts/build-site.mjs", "watch_dir": ["public", "scripts"] },
