@@ -20,7 +20,6 @@
   let curQ = null; // [x, y, z, w]: which way the phone is turned (phone -> room, z up), as last sent
   let sensorLive = false; // the orientation sensor is giving readings (else deviceorientation's angles)
   let motionT = 0;
-  let reachInfo = ''; // what the reach step measured, for the summary
   let started = false; // the motion sensors are on (Connect paddle was tapped, and allowed)
   let setupDone = false; // set up on a screen once: another screen's game then needs only Center (see joinRoom)
 
@@ -220,7 +219,10 @@
         if (newScreen) newScreenSetup(); // another screen's game, scanned: its setup, short
         else if ($('s-start').classList.contains('on')) go('body');
         // reconnect: the body setup again, and whether this is the play screen (a paused match goes on)
-        else send({ t: 'setup', heightCm, hand, playing: $('s-play').classList.contains('on') });
+        else {
+          send({ t: 'setup', heightCm, hand, playing: $('s-play').classList.contains('on') });
+          if (armAcc) $('sweepBtn').onclick(); // dropped in the big circles: they start again
+        }
         break;
       case 'error':
         setNet(false, 'Not connected');
@@ -252,19 +254,6 @@
         $('ringArc').style.strokeDashoffset = 465 * (1 - m.pct);
         break;
       }
-      case 'reach-progress':
-        if ($('s-reach').classList.contains('on')) {
-          showReachRing(m.pct || 0);
-          $('reachMeasure').textContent = 'Keep going: in to your chest, out straight';
-        }
-        break;
-      case 'reach-done':
-        if (!$('s-reach').classList.contains('on')) break;
-        reachInfo = m.ok ? ` · reach ${m.cm} cm` : '';
-        showReachRing(1);
-        if (navigator.vibrate) navigator.vibrate(30);
-        go('sweep');
-        break;
       case 'calib-done': {
         armAcc = null;
         setupDone = true;
@@ -272,7 +261,7 @@
         // with your height, so it gets the measurement, not the result
         if (Number.isFinite(m.measured)) localStorage.setItem('pb-arm-r', String(m.measured));
         else localStorage.removeItem('pb-arm-r');
-        $('calibSummary').textContent = `Arm ${Math.round(m.armLen * 100)} cm · ${m.measured ? 'measured' : 'from your height'}${carried ? ' · setup carried over' : reachInfo}`;
+        $('calibSummary').textContent = `Arm ${Math.round(m.armLen * 100)} cm · ${m.measured ? 'measured' : 'from your height'}${carried ? ' · setup carried over' : ''}`;
         carried = false;
         go('ready');
         break;
@@ -473,9 +462,8 @@
   // (it straightens the arm): mid-swing the readings are too big to add up well, and after one, until
   // the phone next comes to rest, its speed isn't known (it was moving fast when the adding up stopped),
   // so nothing is added up then either. The monitor turns the distance into where your hand is: how far
-  // out your arm is, from what it measured while you pulled in and pushed out, and the rest of the move
-  // (sideways, up, down) as it is. Each movement (rest to rest) has a number, so a step, a swing or a
-  // count gone wrong can take its back.
+  // out your arm is, and the rest of the move (sideways, up, down) as it is. Each movement (rest to rest)
+  // has a number, so a step, a swing or a count gone wrong can take its back.
   const REACH = {
     // deg/s: turning faster than this is a swing (as the monitor has it). Pulling the phone in to your
     // chest tips it up quickly too (300-450 deg/s when it's quick), but slower than a swing: measured.
@@ -537,6 +525,12 @@
       reach.swung = true;
       reach.hist.length = 0;
       return;
+    }
+    // The big circles of the setup go on too long to keep count of. They don't count, like a swing: the
+    // next short stop is where it starts again (the monitor has the arm straight there).
+    if (armAcc && reach.moving) {
+      reach.swung = true;
+      v[0] = v[1] = v[2] = 0;
     }
     const ax = l[0] - b[0], ay = l[1] - b[1], az = l[2] - b[2];
     const w = rotateVec(curQ, ax, ay, az);
@@ -829,27 +823,10 @@
     setForward();
     if (navigator.vibrate) navigator.vibrate(30);
     if (quick) return quickSetup(); // another screen's game: the rest carries over
-    // next, how far your hand goes in and out (a phone that can't feel its own movement skips it)
-    if (reach.on) {
-      showReachRing(0);
-      $('reachMeasure').textContent = 'Reach: waiting for movement…';
-      send({ t: 'reach', on: true });
-      go('reach');
-    } else go('sweep');
-  };
-
-  // ---------- step 3: reach (the monitor counts the movements and says when it's done)
-  function showReachRing(pct) {
-    $('reachPct').textContent = `${Math.round(pct * 100)}%`;
-    $('reachArc').style.strokeDashoffset = 465 * (1 - pct);
-  }
-  $('reachSkip').onclick = () => {
-    send({ t: 'reach', on: false });
-    reachInfo = '';
     go('sweep');
   };
 
-  // ---------- step 4: sweep
+  // ---------- step 3: sweep
   $('sweepBtn').onclick = () => {
     armAcc = { num: 0, den: 0, n: 0 };
     $('armMeasure').textContent = 'Arm: waiting for motion…';
@@ -863,7 +840,7 @@
     send({ t: 'sweep', on: false });
   };
 
-  // ---------- step 4/5
+  // ---------- step 4: ready
   $('playBtn').onclick = () => {
     send({ t: 'ready' });
     go('play');
@@ -876,8 +853,6 @@
     $('sweepDone').style.display = 'none';
     $('ringPct').textContent = '0%';
     $('ringArc').style.strokeDashoffset = 465;
-    showReachRing(0);
-    reachInfo = '';
     quick = false;
     $('centerNote').style.display = 'none';
     go('body');
@@ -1259,8 +1234,8 @@
     $('centerNote').style.display = 'block';
     go('center');
   }
-  // after Center: the monitor keeps the reach itself, and the arm this phone measured goes as a sweep
-  // (none measured: the monitor goes by your height). It answers calib-done: the ready screen, then Play.
+  // after Center: the arm this phone measured goes as a sweep (none measured: the monitor goes by your
+  // height). It answers calib-done: the ready screen, then Play.
   function quickSetup() {
     quick = false;
     carried = true;

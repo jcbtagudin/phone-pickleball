@@ -93,10 +93,10 @@ const HIT_ZONES = [
 const ZONE_KEY = 'pb-hitzone';
 let zone = HIT_ZONES.find((z) => z.id === localStorage.getItem(ZONE_KEY)) || HIT_ZONES[1];
 const SWING_MIN = 2.5; // m/s of paddle-head speed that counts as a swing (a gentle push for a dink is enough)
-// How far out your arm is, measured by the phone (see reachIn): the travel calibration can't make a pull
-// in count for much less, or much more, than the arm model's own way in and out...
-const REACH_SCALE_MIN = 0.4;
-const REACH_SCALE_MAX = 1.6;
+// How far out your arm is, measured by the phone (see reachIn): your hand has to go this much of the arm
+// model's own way in and out. A little less than all of it: pulling all the way in, or pushing all the way
+// out, then surely gets there, and what the count was out by is gone...
+const REACH_SCALE = 0.85;
 // ...and what a move goes past an end (arm straight, or pulled all the way in) is kept for at most this
 // much of the way: a pull in right after a big push out still brings the paddle in.
 const REACH_OVER_MAX = 0.15;
@@ -1361,8 +1361,10 @@ const ctrl = {
   reachSeg: null, // the movement it is measuring (it starts a new one each time it comes to rest)...
   reachSegK: 0.85, // ...the reach when that one began...
   reachVoid: false, // ...and whether it turned out to be a step (the body moved, not the arm)
-  reachScale: clamp(Number(localStorage.getItem('pb-reach-scale')) || 0.85, REACH_SCALE_MIN, REACH_SCALE_MAX), // measured travel / the arm model's (calibrated)
-  reachCal: null, // measuring it: pull in, push out
+  // Setting up, the big circles: none of the travel counts, from Start until the phone next comes to rest
+  // after them. And how you held it when you tapped Start: { reach, off, tip } (see startSweep, handAtPlay)
+  circling: false,
+  atStart: null,
   reachOver: 0, // how far a move went past an end of the way in and out, kept for a moment (see reachIn)
   handK: null, // the reach the arm is drawn with this frame (null: guessed from the paddle)
   // Where your hand really is (see trackHand): how far from the arm model's place, from what the phone
@@ -1482,7 +1484,8 @@ function updateControl(dt) {
     ctrl.qSmooth.slerp(target, 1 - Math.exp(-dt * PHONE_FOLLOW));
     // A swing straightens the arm (quickly), and it relaxes back after: the measured reach (where you
     // hold it between swings) is left as it was, so the arm doesn't stay straight once you've swung.
-    const straight = clamp((ctrl.gyroSpeed / D2R - REACH_SWING) / SWING_STRAIGHT, 0, 1);
+    // (The big circles of the setup are one long swing: see startSweep.)
+    const straight = ctrl.circling ? 1 : clamp((ctrl.gyroSpeed / D2R - REACH_SWING) / SWING_STRAIGHT, 0, 1);
     ctrl.swingStraight += (straight - ctrl.swingStraight) * (1 - Math.exp(-dt * (straight > ctrl.swingStraight ? 18 : 5)));
     _rawDir.copy(AXIS_Y).applyQuaternion(ctrl.qSmooth);
     const yaw = Math.atan2(_rawDir.x, -_rawDir.z);
@@ -1571,14 +1574,15 @@ function resetPhoneTrack() {
   ctrl.segLost.set(0, 0, 0);
   ctrl.stepAsk = null;
   ctrl.dirPrev = null;
+  ctrl.circling = false;
+  ctrl.atStart = null;
 }
 
 // How far out your arm is. The phone counts the distance it travels (in its own room: see phone.js),
 // and only travel along the hand's way in and out counts: for the way the paddle points now, from
 // pulled in to the chest to the arm straight out along it (handEnds). Pulling in to the chest is 0,
 // the arm straight is 1, and it can't go past either, which keeps the count honest: push all the way
-// out (or pull all the way in) and any drift is gone. reachScale is the travel measured while you
-// pulled in and pushed out, over the arm model's (see the calibration below).
+// out (or pull all the way in) and any drift is gone.
 const _rp = new THREE.Vector3();
 const _rd = new THREE.Vector3();
 const _rT = new THREE.Vector3();
@@ -1604,6 +1608,7 @@ function reachIn(m) {
   ctrl.reachTs = ts;
   if (dts > 0.002 && dts < 0.2) ctrl.reachSpeed += (_rd.length() / dts - ctrl.reachSpeed) * 0.3;
   if (m.sg !== ctrl.reachSeg) {
+    if (ctrl.circling && !ctrl.sweeping) armStraight(); // the circles are over, and it has been at rest since: it counts again
     ctrl.reachSeg = m.sg;
     ctrl.reachSegK = ctrl.reach;
     ctrl.reachVoid = false;
@@ -1613,6 +1618,11 @@ function reachIn(m) {
     ctrl.handFree = true; // a new movement, from rest: the phone measures all of it
   }
   ctrl.reachP.copy(_rp);
+  if (ctrl.circling) {
+    ctrl.swingSeg = m.sg;
+    ctrl.handFree = false;
+    return;
+  }
   // A swing: the phone turns too fast to add up its travel, and as it slows it would start again from
   // standing still while it is still moving, so the slowing down would read as a move back the other
   // way. Nothing more in this movement counts (a newer phone page stops adding up itself): the next
@@ -1655,22 +1665,18 @@ function reachIn(m) {
   const len = Math.max(0.1, _rE.length());
   _rE.normalize(); // the way out, from pulled in to the arm straight
   const ds = _rd.dot(_rE); // metres out (+) or in (-)
-  if (ctrl.reachCal) {
-    ctrl.reachCal.way.add(_rd); // (how far the hand really went, to show you)
-    reachCalStep(ds, len);
-  }
   // Past an end (pulled all the way in, or the arm straight) it can't go, but what went past is kept
   // for a moment: a move back uses that up first. Otherwise a move sideways with the arm straight (its
   // way out leans a little sideways) would lose its part along that way going, and keep it coming back.
   const kWas = ctrl.reach;
-  const kRaw = ctrl.reach + ctrl.reachOver + ds / (len * ctrl.reachScale);
+  const kRaw = ctrl.reach + ctrl.reachOver + ds / (len * REACH_SCALE);
   ctrl.reach = clamp(kRaw, 0, 1);
   // (only a little: drift piled up past an end would eat the next real pull in or push out)
   ctrl.reachOver = clamp(kRaw - ctrl.reach, -REACH_OVER_MAX, REACH_OVER_MAX);
   // The rest of it, across that way (sideways, up and down), and what the reach couldn't take at an
   // end: the hand goes there too (see trackHand). With the arm straight out, a move to the side leans
   // a little along that way (it starts at the chest): all of the move still shows.
-  _rd.addScaledVector(_rE, -(ctrl.reach - kWas) * len * ctrl.reachScale);
+  _rd.addScaledVector(_rE, -(ctrl.reach - kWas) * len * REACH_SCALE);
   ctrl.travel.add(_rd);
   ctrl.travelN++;
 }
@@ -1774,78 +1780,19 @@ function trackHand(dt, k) {
   ctrl.dirPrev.copy(ctrl.dir);
 }
 
-// --- reach: pull the phone in to your chest and push it back out, three times. That measures how far
-// your hand really travels between the two, so the arm on screen comes in and goes out as far as yours.
-// Each turn (in to out, out to in) is one movement, once it has come back the other way by REACH_TURN.
-const REACH_TURN = 0.05; // m
-const REACH_MOVES = 6;
-function startReachCal() {
-  ctrl.reachCal = { s: 0, dir: 0, ext: 0, last: 0, len: 0, moves: [], lo: 0, hi: 0, way: new THREE.Vector3(), mark: 0, cm: [] };
-}
-function reachCalStep(ds, len) {
-  const c = ctrl.reachCal;
-  c.s += ds;
-  c.lo = Math.min(c.lo, c.s);
-  c.hi = Math.max(c.hi, c.s);
-  c.len = c.len ? c.len + (len - c.len) * 0.05 : len;
-  if (c.dir === 0) {
-    if (Math.abs(c.s) < REACH_TURN) return;
-    c.dir = Math.sign(c.s);
-    c.ext = c.s;
-    return;
-  }
-  if (c.dir > 0 ? c.s > c.ext : c.s < c.ext) c.ext = c.s;
-  else if (Math.abs(c.s - c.ext) >= REACH_TURN) {
-    const d = Math.abs(c.ext - c.last);
-    if (d >= 0.08) {
-      c.moves.push(d);
-      // the hand's real path, not just its part along the arm's way in and out
-      c.cm.push(d * 100 * Math.max(1, c.way.length() / Math.max(0.01, Math.abs(c.s - c.mark))));
-      reachCalProgress();
-    }
-    c.way.set(0, 0, 0);
-    c.mark = c.s;
-    c.last = c.ext;
-    c.dir = -c.dir;
-    c.ext = c.s;
-  }
-  // the last push out ends at rest, not by turning back: done once it has gone most of the way
-  const n = c.moves.length;
-  if (n >= REACH_MOVES || (n >= REACH_MOVES - 1 && Math.abs(c.s - c.last) >= 0.7 * median(c.moves))) finishReachCal();
-}
-function median(a) {
-  const s = [...a].sort((x, y) => x - y);
-  return s.length ? s[Math.floor(s.length / 2)] : 0;
-}
-function reachCalProgress() {
-  const pct = Math.min(1, ctrl.reachCal.moves.length / REACH_MOVES);
-  send({ t: 'reach-progress', pct });
-  setSetup(REACH_TITLE, REACH_TEXT, pct);
-}
-function finishReachCal() {
-  const c = ctrl.reachCal;
-  if (!c) return;
-  ctrl.reachCal = null;
-  const travel = median(c.moves);
-  ctrl.reachScale = clamp(travel / Math.max(0.1, c.len), REACH_SCALE_MIN, REACH_SCALE_MAX);
-  localStorage.setItem('pb-reach-scale', ctrl.reachScale.toFixed(3));
-  ctrl.reach = clamp((c.s - c.lo) / Math.max(0.05, c.hi - c.lo), 0, 1); // where you are now, between in and out
-  ctrl.reachOver = 0;
-  const cm = Math.round(median(c.cm));
-  send({ t: 'reach-done', ok: true, cm });
-  setSetup('Got your reach.', `Your hand travels ${cm} cm in and out. Next: tap <b>Start</b> and swing big circles.`, null);
-}
-const REACH_TITLE = 'Pull in, push out.';
-const REACH_TEXT = 'Arm straight. Pull the phone in to your chest, then push it back out. <b>3 times</b>.';
-
 // --- 360 reach sweep: record how far the player actually rotates, scale the game arm to match
 const YAW_BINS = 8;
 const PITCH_BINS = 4;
 const SWEEP_TARGET = 24; // of 32 cells
 const SWEEP_TITLE = 'Swing big circles.';
 const SWEEP_TEXT = 'Arm straight: high, low, side to side.';
+// You swing the circles with a straight arm, and they go on too long for the phone to keep count of where
+// it is. So they are one long swing (see updateControl and reachIn): the arm is straight, and nothing the
+// phone counts moves the hand, until it comes to rest after them. From there it counts again.
 function startSweep() {
-  ctrl.sweeping = true;
+  ctrl.sweeping = ctrl.circling = true;
+  ctrl.atStart = ctrl.reach > STILL_OUT ? TAPPING : { reach: ctrl.reach, off: ctrl.handOff.clone(), tip: ctrl.dir.y };
+  ctrl.restOff.set(0, 0, 0);
   ctrl.armMeasure = null;
   ctrl.sweep = { yawMin: 0, yawMax: 0, pitchMin: 0, pitchMax: 0, cells: new Set(), lastPct: -1, n: 0 };
   sweepGeo.setDrawRange(0, 0);
@@ -1880,6 +1827,11 @@ function finishSweep() {
   if (!ctrl.sweeping) return;
   ctrl.sweeping = false;
   const s = ctrl.sweep;
+  // no circles (another screen's game, see quickSetup in phone.js): the count goes on
+  if (s.cells.size < 2) {
+    ctrl.circling = false;
+    ctrl.atStart = null;
+  }
   // the paddle follows the phone one to one, so a small sweep no longer stretches its angles
   ctrl.gainYaw = 1;
   ctrl.gainPitch = 1;
@@ -1900,6 +1852,35 @@ function finishSweep() {
   const coverage = Math.min(1, s.cells.size / SWEEP_TARGET);
   send({ t: 'calib-done', gainYaw: ctrl.gainYaw, gainPitch: ctrl.gainPitch, armLen: ctrl.armLen, measured, coverage });
   setSetup('All set!', 'Tap <b>Play</b> on your phone.', null);
+}
+
+// The arm straight out along the paddle, whatever was counted before (and still is, if the movement that
+// took it there turns out not to count)
+function armStraight() {
+  ctrl.circling = false;
+  ctrl.reach = ctrl.reachSegK = 1;
+  ctrl.reachOver = 0;
+  ctrl.handOff.set(0, 0, 0);
+  ctrl.segOff.set(0, 0, 0);
+  ctrl.restOff.set(0, 0, 0);
+}
+// Play is tapped. Most bring the phone back in to see it, and if that was in one go with the last circle it
+// wasn't counted, and the arm is still taken for straight. But then the phone is tipped up, the way it was
+// for Start (more like that than pointing at the screen): so the hand is where it was then.
+const STILL_OUT = 0.6; // of the way out, or more: taken for straight
+// (Start tapped with the arm out: how most hold a phone to tap it, in front of them, a little below the chest)
+const TAPPING = { reach: 0.15, off: new THREE.Vector3(0, -0.15, 0.04), tip: 0.55 };
+function handAtPlay() {
+  const s = ctrl.atStart;
+  if (ctrl.circling) armStraight();
+  ctrl.atStart = null;
+  if (!s || ctrl.reach < STILL_OUT || ctrl.dir.y < s.tip / 2) return;
+  ctrl.reach = ctrl.reachSegK = s.reach;
+  ctrl.reachOver = 0;
+  ctrl.handOff.copy(s.off);
+  ctrl.segOff.copy(s.off);
+  ctrl.restOff.copy(s.off);
+  ctrl.settle = clock + 0.3; // (the paddle's jump there isn't a swing)
 }
 
 // ---------------------------------------------------------------- physics
@@ -2486,7 +2467,6 @@ function phoneGone() {
   if (ctrl.source !== 'phone') return;
   ctrl.source = 'none';
   ctrl.sweeping = false;
-  ctrl.reachCal = null;
   ctrl.phonePlaying = false;
   resetPhoneTrack();
   if (match.over && phase === 'play') return renderResult(); // (how it ended stays up: often it's the phone that's paying for the coffee)
@@ -4364,7 +4344,7 @@ setInterval(() => send({ t: 'ka' }), 30000);
 // goes straight between them. The server only carries the setup ('rtc' messages); until the link opens,
 // or if it can't be made, everything goes through the server as before.
 const RTC_CONFIG = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
-const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'reach', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'gfx', 'venue', 'mode', 'ping']);
+const PHONE_LINK_SAYS = new Set(['o', 'setup', 'center', 'sweep', 'arm', 'ready', 'restart', 'step', 'guide', 'zone', 'view', 'gfx', 'venue', 'mode', 'ping']);
 const rtc = { pc: null, ch: null, early: [] };
 const rtcOpen = () => rtc.ch?.readyState === 'open';
 function rtcStop() {
@@ -4546,21 +4526,11 @@ function onMessage(m) {
       break;
     case 'center':
       calibrateCenter();
-      ctrl.reach = 1; // the arm is straight out (as the phone asks), whatever drift came before
-      ctrl.reachOver = 0;
+      armStraight(); // (as the phone asks)
       if (phase === 'setup' || pause.mine) {
         reachSphere.visible = true;
-        setSetup('Centered.', 'Next: follow the step on your phone.', null);
-      } else banner('Recentered', '', 700);
-      break;
-    case 'reach': // measuring how far your hand goes in and out (Skip on the phone: on is false)
-      if (m.on) {
-        startReachCal();
-        setSetup(REACH_TITLE, REACH_TEXT, 0);
-      } else {
-        ctrl.reachCal = null;
         setSetup('Centered.', 'Next: tap <b>Start</b> and swing big circles.', null);
-      }
+      } else banner('Recentered', '', 700);
       break;
     case 'sweep':
       if (m.on) {
@@ -4575,6 +4545,7 @@ function onMessage(m) {
     case 'ready':
       reachSphere.visible = false;
       sweepGeo.setDrawRange(0, 0);
+      handAtPlay();
       ctrl.phonePlaying = true;
       // back after a new setup: the paused match goes on
       if (pause.mine && !match.over) resumeMine();
