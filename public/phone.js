@@ -804,8 +804,8 @@
   function renderHeight() {
     const h = Number($('height').value);
     heightCm = h;
-    const totalIn = h / 2.54;
-    $('hVal').textContent = `${h} cm · ${Math.floor(totalIn / 12)}′${Math.round(totalIn % 12)}″`;
+    const totalIn = Math.round(h / 2.54); // whole inches first, so 182 cm is 6′0″, not 5′12″
+    $('hVal').textContent = `${h} cm · ${Math.floor(totalIn / 12)}′${totalIn % 12}″`;
     $('armVal').textContent = `Arm ≈ ${Math.round(44 * h / 100 - 7)} cm`;
   }
   $('height').value = heightCm;
