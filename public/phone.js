@@ -5,7 +5,7 @@
   let code = (params.get('room') || '').toUpperCase();
   let ws = null;
   let joined = false;
-  let hand = 'R';
+  let hand = localStorage.getItem('pb-hand') === 'L' ? 'L' : 'R';
   let heightCm = Number(localStorage.getItem('pb-height') || 170);
   let lastSend = 0;
   let rotSpeed = 0; // deg/s magnitude from devicemotion
@@ -795,12 +795,16 @@
 
   // ---------- step 1: body
   const segBtns = document.querySelectorAll('#handSeg button');
+  function showHand() {
+    segBtns.forEach((b) => b.classList.toggle('sel', b.dataset.hand === hand));
+  }
   segBtns.forEach((b) =>
     b.addEventListener('click', () => {
       hand = b.dataset.hand;
-      segBtns.forEach((x) => x.classList.toggle('sel', x === b));
+      showHand();
     })
   );
+  showHand();
   function renderHeight() {
     const h = Number($('height').value);
     heightCm = h;
@@ -813,6 +817,7 @@
   renderHeight();
   $('bodyNext').onclick = () => {
     localStorage.setItem('pb-height', heightCm);
+    localStorage.setItem('pb-hand', hand);
     send({ t: 'setup', heightCm, hand });
     go('center');
   };
