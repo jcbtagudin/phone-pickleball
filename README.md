@@ -112,6 +112,7 @@ The site runs on Cloudflare Workers. The pages are plain files. The game server 
 | Power | Swing speed (phone gyroscope) |
 | Feel | The phone buzzes every time you hit the ball, longer for harder hits, a big double buzz for a smash, and a short tick when a swipe or a step moves you. iPhones don't let web pages vibrate; on iOS 17.4 to 26.4 you get a light tap instead, later versions give nothing |
 | Direction | Timing: meet it early = cross-court, late = down the line |
+| Serve | It has to land in the box diagonally across from the server, past the kitchen. The kitchen's line counts as the kitchen, the other lines are good; anywhere else is a fault and the other side's point. Your serve is aimed into that box for you, and your timing picks the spot across it. A hard swing that meets the ball badly can still miss |
 | Lob | Turn the screen toward the sky at contact |
 | Recenter | Tap **⚙** on the phone, arm straight, point it at the screen, tap **Recenter** (fixes drift). You're straight back on the court |
 | Camera | **V** on the monitor: first person (default) or chase view. First person shows only the paddle, no arms, so nothing gets between you and the ball |

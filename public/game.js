@@ -1989,7 +1989,7 @@ function predict(side, maxH, deepLimit = DEEP_LIMIT, riseMin = 0.4) {
     const onSide = side === 'P' ? b.z > 0 : b.z < 0;
     if (_ev.bounce && onSide) {
       bounces++;
-      if (!landing) landing = { x: b.x, z: b.z, t: (i + 1) * DT, out: !inBounds(b) };
+      if (!landing) landing = { x: b.x, z: b.z, t: (i + 1) * DT, out: !inBounds(b) || !!serveFault(b) };
       if (bounces >= 2) break;
     }
     if (onSide && bounces === 1) {
@@ -2007,6 +2007,20 @@ function predict(side, maxH, deepLimit = DEEP_LIMIT, riseMin = 0.4) {
 }
 
 const inBounds = (b) => Math.abs(b.x) <= HALF_W + BALL_R && Math.abs(b.z) <= HALF_L + BALL_R;
+
+// A serve goes to the box diagonally across from the server, who stands on their right at an even score
+// and on their left at an odd one. This is which side of the court that box is on: -1 or 1, as x.
+function serveBox() {
+  const even = (match.server === 'P' ? match.you : match.cpu) % 2 === 0;
+  return (match.server === 'P') === even ? -1 : 1;
+}
+// What's wrong with a serve that came down in the court at b, or null. The kitchen's line counts as the
+// kitchen, the box's other lines are good. (The ball machine's balls aren't serves.)
+function serveFault(b) {
+  if (train.on || rally.hits !== 1) return null;
+  if (Math.abs(b.z) <= KITCHEN + LINE / 2) return 'Serve in the kitchen';
+  return b.x * serveBox() < -BALL_R ? 'Serve in the wrong box' : null;
+}
 
 // ---------------------------------------------------------------- game state
 // drop: how far bent knees have lowered the body (m), set each frame by drawBody
@@ -2514,7 +2528,8 @@ function rules(ev) {
       return;
     }
     rally.bounces++;
-    if (rally.bounces === 1 && !inBounds(ball)) pointTo(side, 'Out!');
+    const fault = rally.bounces === 1 ? (inBounds(ball) ? serveFault(ball) : 'Out!') : null;
+    if (fault) pointTo(side, fault);
     else if (rally.bounces >= 2) pointTo(rally.lastHitter, side === 'P' ? 'Missed it' : 'Winner!');
   }
 }
@@ -2643,7 +2658,13 @@ function playerHit(contact, offCenter) {
       tz = -(5.3 + p * 1.2);
       hSpeed = 6 + p * 2.5;
     }
-    const tx = clamp(aim * (HALF_W - 0.35) + gauss() * err, -4, 4);
+    let tx = aim * (HALF_W - 0.35);
+    if (serve) {
+      // into the diagonal box: the timing picks the spot across it, and a gentle swing still clears the kitchen
+      tx = serveBox() * (HALF_W / 2) + aim * (HALF_W / 2 - 0.35);
+      tz = Math.min(tz, -(2.3 + p * 3.8));
+    }
+    tx = clamp(tx + gauss() * err, -4, 4);
     tz += gauss() * err * 0.7;
     v = solveShot(contact, tx, tz, hSpeed);
     if (n.y < -0.6 && p > 0.4) v.vy *= 0.45; // rolled it over
@@ -4598,7 +4619,7 @@ function onMessage(m) {
 // mouse), and the host starts the match when both are. Rematches: the host starts one, the guest asks
 // with 'again'. In a rally: 'st' carries your pose (~30 a second), 'hit' the ball as it leaves your
 // paddle, 'pt' the call on a ball that came to you, with the new score.
-const REASONS = ['Into the net', 'Fault', 'Out!', 'Missed it', 'Winner!'];
+const REASONS = ['Into the net', 'Fault', 'Out!', 'Serve in the kitchen', 'Serve in the wrong box', 'Missed it', 'Winner!'];
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const netUi = { open: false }; // the online panel during play (O); while the lobby shows it is always there
 // their avatar as drawn (eased toward the latest pose they sent)
